@@ -2104,3 +2104,7 @@ El disparo durante "Run…" no lo cubre M4S; en estas 26 no hubo ninguno.
   `/Volumes/Datos` (`sample`: `getpath_readlines` → `__open_nocancel`). Es la consulta de privacidad de
   macOS para un binario nuevo en cada corrida; con 300 s de espera falla igual. El agente real, con
   permiso, corre bien.
+- Los cuatro DNG solarizados (`101_2022`, `100_2062`, `100_2085`, `100_2094`) se reconvirtieron desde el
+  RAW del PhotoVault con `convertir_carpeta.py` (formato `p12_lsb` fijo): los cuatro con color normal y
+  derechos, el mismo giro que ya tenían; su entrada de `orientacion.json` lleva `reconvertido`. Los DNG
+  viejos quedan en `work/solarizados_viejos/`.
