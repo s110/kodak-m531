@@ -1753,6 +1753,13 @@ siempre pasada la fila 2176 del RAW (2176 · 6480 B = 14.100.480 B = el tamaño 
 **Regla práctica** (en `docs/USO.md`): 15 s entre disparo y disparo, sin tocar el disparador hasta que
 la vista en vivo vuelva sola; tras encender, esperar a que termine "Run…"; sin ráfaga ni panorama.
 
+> **Fe de erratas (2026-12-07, sección "Revisión de M4S antes de probarlo").** Tres cosas de lo que
+> sigue quedan corregidas: (1) "nadie la vuelve a poner en 0 después del arranque" es falso: entrar en
+> panorama llama a `0x12b140` con 0 (o con `0x18d400`) y la reserva de M4S se pierde hasta apagar;
+> (2) lo que escribía en la zona de la ranura 1 no es "lo que prepara el disparo siguiente" sino la
+> vista en vivo, que `0x5b8e0` muda a la ranura libre mientras el IRP trabaja; (3) el disparo siguiente
+> no "recibe la ranura 1" en el caso normal: `0x12923c` espera a la tarea que devuelve la ranura.
+
 **M4S** (`sd_kit/m4_diario_s/Batch/M4S.srt`; kit variante = kit diario + M4S después de M4W). **Sin
 probar en la cámara; el kit diario no cambia.** Una escritura de datos: `[0x3dbde0]` (`S+0x14`, reserva
 de cola) de 0 a 7.050.240 (= `0x1ae5000` − 21.150.720). El reparto pasa de dos ranuras a una, en la
@@ -1783,3 +1790,168 @@ los kits `m4_diario` y `m4_diario_s` como van a la SD.
 
 **Siguiente prueba en la cámara**: `sd_kit/PASOS.md`, paso 11 (kit `m4_diario_s`: tres fotos con espera,
 y una tanda apretando el disparador durante el procesado).
+
+## 2026-12-07 — Fotos dañadas en uso real: SD PROGRADE, 100_2040–2097 (kit diario)
+
+58 JPG y 57 RAW (reloj de la cámara: 16-10 a 05-11). Hoja de contactos y tiempos (EXIF
+`DateTimeOriginal` contra la hora de cierre de cada archivo) leídos de la SD, sin escribir en ella.
+
+| Foto | Qué tiene | RAW | Tiempos | Causa |
+|---|---|---|---|---|
+| 2076 | franjas violetas verticales en el lado de la ranura 1 | 21,15 MB | 2077 disparada 6 s después, 6 s antes del JPG de 2076 | solape (la de 2026-11-13) |
+| 2077 | barra negra en el mismo lado | 21,15 MB | capturada durante el procesado de 2076 | solape |
+| 2081 | imagen entera en colores falsos, tres copias apiladas y banda gris (JPG de 7,7 MB) | **14,1 MB, 8 bits** | 21 s después de 2080; 2082 vuelve a 21,15 MB | disparo durante "Run…" |
+| 2088 | igual que 2081 (JPG de 7,6 MB) | **14,1 MB, 8 bits** | primera foto tras 37 min sin disparar (apagado) | disparo durante "Run…" |
+| 2040 | JPG correcto, **sin RAW** | — | 6 s antes de 2041, que ya tiene RAW | disparo antes de que M4L llegara a SaveCFAonTake |
+
+**Ningún RAW está dañado.** Los DNG de 2076, 2077, 2081 y 2088 (`m531_dng/2026-11-27`, del agente)
+salen limpios; los de 2081 y 2088 son de 8 bits con curva (`m531raw info`: `u8`, 4320×3264).
+
+**Disparo durante "Run…" (nuevo).** El modo de captura es sólo RAM: tras encender vale 0 hasta la
+línea 290 de M4L. Un RAW de 14,1 MB es una captura en modo 0 (el tamaño sale del modo en la captura,
+`0xe3d52` → `0x3da828`). Que haya RAW exige SaveCFAonTake = 1 al guardar (`0x127168`), o sea la línea
+280 de M4L ya corrida. Y 2082 y 2089, disparadas 7–8 s después, ya son de modo 4: los scripts volvieron
+a correr entre medio, así que hubo arranque antes de 2081 y de 2088. *Inferido, sin prueba en la
+cámara:* la captura se hizo en modo 0 y el IRP de esa foto corrió con el modo ya en 4 (formato de 12
+bits empaquetados sobre datos de 8 bits: de ahí las copias apiladas y la lectura pasada del final de
+los 14,1 MB, la banda gris). La ventana no es la distancia entre las líneas 280 y 290 sino los segundos
+que separan captura e IRP: cualquier disparo poco antes de que M4L termine.
+
+Frecuencia: 4 JPG dañados de 58 (7 %), más 2040 sin RAW. Dos por cada causa. Las fotos a 8–11 s de la
+anterior que terminaron su JPG antes del disparo siguiente (2048–2050, 2064–2067, 2085, 2089) están bien.
+
+**Qué lo evita.** Solape: M4S (`sd_kit/m4_diario_s`, una ranura; sin probar en la cámara). Arranque:
+por ahora sólo la regla de esperar a que desaparezca "Run…"; menos arranques con el apagado automático
+más largo. Pendiente: que M4L espere, antes de cambiar de modo, a que no quede ninguna captura en curso
+(`delay_us` + salto atrás; hace falta leer en el código qué indica "nada pendiente" en `S = 0x3dbdcc`).
+
+## 2026-12-07 — Revisión de M4S antes de probarlo en la cámara
+
+Análisis estático (Ghidra en sólo lectura sobre `ghidra_proj`, `tools/dis.sh`, `dump/ram_snapshot.bin`).
+Nada se probó en la cámara. **Veredicto: M4S se puede probar tal como está; el script no cambia.**
+Cambian el procedimiento (`sd_kit/PASOS.md`, paso 11), las reglas de uso y una afirmación de la sección
+del 2026-11-13 (fe de erratas allí). Lo que sigue separa lo leído en el código de lo inferido.
+
+**El mecanismo del daño, leído entero (corrige el del 2026-11-13)**
+- *La memoria de la vista en vivo vive dentro del pool 8.* La tabla de pools de la RAM (`0x3e7c40`,
+  gestor `0x4964dc`) tiene los pools de la vista en vivo y de pantalla con dirección propia dentro de
+  `0x213e000–0x3c23000`: lógicos `0x12` (`0x2478400`), `0x17`, `0x13`, `0x11`, `0x14`, `0x1a`
+  (`0x267e800`), `0x20` (`0x337d400`), `0xe` (`0x339d400`), `0xa` (`0x343d400`), `0x15` (`0x37dd400`) y
+  `0xb` (`0x3a2d400`). Con un RAW en memoria no se pueden usar ahí.
+- *`0x5b8e0` decide dónde van* (35 llamadas). Si el IRP no está ocupado (`0x76664() = 0`) o no hay
+  ninguna ranura en uso (`0x12ae0c() ≠ 0`): dirección propia. Si no: pide la cabeza de la cola de
+  ranuras **libres** (`0x12bd70`) y coloca los once pools uno tras otro desde `ranura + 0x5800`. Si no
+  hay ranura libre: duerme 100 ms (`0xdebf8(100000)`) y vuelve a preguntar; no escribe nada.
+- *Por eso se dañaba el JPG.* Con dos ranuras, tocar el disparador durante el procesado (`0x1de3c4`,
+  que no sale porque la cola de libres no está vacía) reanuda la vista en vivo, y `0x5b8e0` la muda a
+  la ranura 1 (`0x2eb0800 + 0x5800`): encima de las filas 2176–3263 del RAW de 12 bits que el IRP
+  todavía lee. El paso de 101 filas entre franjas son 654.480 B ≈ `0xa0000`, el tamaño del pool lógico
+  `0xe` (*inferido*: no se identificó qué búfer es cada franja).
+- *La foto siguiente sale intacta porque espera.* `0x12923c` (entrada de toda captura) llama a
+  `0x5c22c`, que espera a la tarea diferida (`0x5c358`, puesta en cola por `0x5c3b8` desde el gancho
+  `0xf0d14`) — la que ejecuta `0xf0ad8` y devuelve la ranura con `0x12bc04`. Devuelta la ranura,
+  `0x12ac94` desarma el reparto y la captura lo rehace: ranura 0. El caso malo (captura antes de que
+  el IRP llegue al gancho → ranura 1 → RAW hasta `0x42dc400`) existe, pero no es el habitual.
+- *Cuándo se suelta el RAW.* En `0xf0e7c` el gancho copia la imagen pequeña a `RAW + 0x34b000` y usa
+  `RAW + 0` y `RAW + 0x300000` como área de trabajo; en ráfaga (avance 5) devuelve la ranura ahí mismo.
+  O sea: cuando el IRP llama al gancho ya no necesita el RAW, en ningún modo de avance. En disparo
+  simple `0x12bc04` llega un poco después, en `0xf0ad8`, tras generar la imagen de 640×480 (`0xf117c`).
+
+**Punto 1 — con una ranura, ¿alguien escribe en `0x2eb0800–0x3c23000` mientras el IRP lee?**
+- *Demostrado por código.* La estructura `S` sólo se toca desde `0x12ab20–0x12bf44` (únicos literales:
+  `0x3dbdcc` en ese módulo, `0x3dbde4` en `0x12adc0`, `0x3dbdd4` en `0x12b0fc`). Las funciones que
+  entregan una dirección del pool 8 son: captura (`0x12b3c4`/`0x12b584`, saca de libres), IRP
+  (`0x12b6ec`, saca de pendientes), y tres "miradas" sin sacar: `0x12bd70` (libres; `0x5b9d8` y
+  `0x1e6ed2`), `0x12bce4` (libres o pendientes; `0x6e176` y `0x126f80`, sólo ráfaga) y `0x12b34c` vía
+  `0x129214` (libres; segundo búfer de la captura de tipo 4). Con la cola de libres vacía las tres
+  devuelven "nada". Los demás pools que solapan el pool 8 se piden con `0x7574c` → `0x1559b4`, que
+  rechaza cualquier pool que solape uno tomado, y el reparto tiene tomado el pool 8 hasta que
+  `0x12ac94`/`0x12ad2c` lo sueltan.
+- *Demostrado por código.* Con una ranura, "ocupado y con ranura en uso" implica cola de libres
+  vacía: `0x5b8e0` sólo puede esperar. El disparador a medias no hace nada (`0x1de3c4` sale en
+  `0x1de48c` antes de tocar pantalla o enfoque), y el manejador `0x1e6e64` (tabla de estados,
+  `0x461e78`) sondea cada 200 ms mientras `0xf0944() = 1` y cada 100 ms mientras el IRP sigue ocupado.
+- *Argumento, no prueba.* Para cualquier módulo que pregunte por el estado de las colas, "una ranura
+  ocupada de una" es el estado de fábrica "dos ocupadas de dos": ahí el firmware tampoco puede
+  escribir en ninguna parte del pool 8, porque la ranura 1 guardaría la segunda foto. Lo que no se
+  puede descartar leyendo es un escritor que use direcciones del pool 8 sin preguntar a nadie; si
+  existiera, también dañaría la segunda foto de fábrica.
+- *Inferido, sin prueba en la cámara.* Qué se ve en pantalla durante la espera, y que dormir la tarea
+  de la interfaz dentro de `0x5b8e0` unos segundos no tenga otro efecto (en fábrica sólo pasa con dos
+  fotos en cola).
+
+**Punto 2 — ¿se devuelve siempre la ranura?**
+- *Demostrado por código.* El único camino de devolución en disparo simple es el gancho: `0xf0e7c`
+  llama a `0x12bc04` en sus tres salidas de error (`0xf0eb2`, `0xf0ed6`, `0xf0f02`) y, si todo va bien,
+  deja `[0x24] = 2` y `0xf0d14` encola `0xf0ad8` (`0x5c3b8`), que corre en su propia tarea (`0x5c358`),
+  no en la de la interfaz: los bucles de espera de la interfaz (`0x13e294`, `0x1e81d8`, `0x1e8318`,
+  `0x1e4fe0`: botón de reproducción, cambio de modo) no pueden bloquear la devolución. `0x12bbac`, el
+  aviso de fin de trabajo del IRP, no devuelve la ranura.
+- *Inferido.* Que el IRP llame al gancho en todos sus caminos de error (tarjeta llena, error de
+  escritura, apagado a mitad). Los cuatro flujos (`0x1bfd2c`, `0x1c3410`, `0x1c7b98`, `0x1cb494`) lo
+  llaman, pero no se siguieron sus salidas tempranas. Si en fábrica hubiera un camino sin gancho, la
+  cámara perdería una ranura por vez; no se ha visto.
+- *Si no se devuelve:* "memoria llena" hasta apagar. El disparador no responde y los cambios de modo
+  y la reproducción esperan en bucle. No queda nada escrito: batería fuera. Con dos ranuras la misma
+  fuga dejaría la cámara funcionando con una (y en modo 4 la siguiente foto iría a la ranura 1).
+- Flash, temporizador de un disparo y revisión activada o no: mismo camino de captura (tipo 0) y
+  misma devolución. *Sin prueba en la cámara.*
+
+**Punto 3 — ¿se recalcula el reparto?, ¿qué pisa `[S+0x14]`?**
+- *Demostrado por código.* El reparto se hace en `0xf08b4`, llamada desde el disparador a medias
+  (`0x1de598`) y desde la captura (`0x12b41e`, `0x12b5b6`); no hace nada si ya hay uno
+  (`[S+0x18] ≠ 0`). Se desarma al soltar el disparador sin disparar (`0x1deb20`) y en `0x12bc04` cuando
+  no queda nada en uso. Ancho y alto salen de `0x4bdf4`/`0x4bdf8` (fijos tras el primer uso).
+- *Demostrado por código — fe de erratas.* **Entrar en panorama borra la reserva.** `0x13d99c`
+  (preparación de los modos `0x38`/`0x39`, llamada desde `0x1e12f0`) hace `0x12b140(0)` si el byte
+  `[0x3d9214]` es 0 (lo es en el volcado) y `0x12b140(0x18d400)` si no. Con 0 vuelven las dos ranuras;
+  con `0x18d400` queda una. La salida (`0x13dc6c`) sólo repone la cabeza. Tras pasar por panorama, M4S
+  deja de proteger **hasta apagar y encender**, sin ningún aviso. Caso `m4s_cola_tras_panorama` de la
+  prueba E2E.
+- `0x12ab20` (puesta a cero) sólo corre en `0xf0758` ← `0x1fdaec`, el estado de arranque de la
+  interfaz. Vídeo, reproducción y USB toman el pool 8 entero con `0x7574c(8)` (25 sitios), sin leer las
+  reservas: una ranura no les cambia nada.
+- *Modos que necesitan más de una ranura* (`0x1e1250`, `0x686ec`):
+  - Ráfaga (avance 5, tipo 1) y avance 6 (tipo 2, tres ranuras): fuera, como ya estaban. Con una
+    ranura la segunda toma falla en `0x12b3c4` (tipo 2) o se escribe sobre la foto pendiente
+    (`0x126f80`, tipo 1); con dos, iría a la ranura 1 y pasaría del final de la SDRAM.
+  - **Captura de tipo 4: exposición prolongada (ajuste `[0x3dbfd7]` ≠ 0, de 0,5 a 8 s) o el modo de
+    escena 9 con exposición ≥ 0,5 s.** Toma un segundo cuadro en la cabeza de la cola de libres
+    (`0x129214`). El disparador a medias exige dos ranuras libres sólo si el IRP está ocupado; en
+    reposo deja pasar. Con una ranura `0x129214` devuelve 0 y `0x12911c` le pasa ese 0 a la captura
+    (`0x17d77c`) sin mirarlo. *Inferido:* cuelgue (sólo RAM). Con el kit diario el segundo cuadro iría
+    a la ranura 1, encima de la cola del RAW: tampoco sirve. **Ni exposición prolongada ni escenas
+    nocturnas con ningún kit de 12 bits.** No se identificó qué escena es el modo 9.
+
+**Punto 4 — guardias y orden**
+- La guardia de modo 4 encadena M4S a las de M4L (que comparan código): con otro firmware M4L no pone
+  el modo 4 y M4S termina en la línea 50. Las de base y fin atan el valor al pool del volcado. Con la
+  cola ya puesta (segunda pasada) termina sin escribir. Después de M4W es el sitio: antes de M4L
+  encontraría el modo 0.
+- M4S no mira `[S+0x18]`. Si ya hay un reparto de dos ranuras (disparador tocado durante "Run…"), la
+  escritura es inocua y vale desde el reparto siguiente. Ese reparto viejo puede durar hasta la
+  primera foto: la primera foto tras un "Run…" con el disparador tocado no está protegida.
+- No se añadió nada al script: ni el panorama ni el tipo 4 se arreglan con una palabra de datos, y
+  cada línea nueva es una línea más sin probar.
+
+**Punto 5 — disparo durante "Run…".** Ningún riesgo nuevo. Antes de la escritura la cámara se comporta
+como con el kit diario (incluido el daño de 2081 y 2088, que M4S no toca). La escritura es una palabra
+y el reparto la lee bajo su semáforo (`0xf0120`).
+
+**Punto 6 — la foto 2077.** Su RAW está entero y la cámara siguió: se capturó en la ranura 0, después
+de que 2076 devolviera la suya (la espera de `0x5c22c`). La barra negra está en la cola de su propio
+RAW, así que algo reanudó la vista en vivo durante **su** procesado, con la ranura 1 libre.
+*Inferido:* el aviso de "revisión lista" de 2076 (`0x5ef00` en `0xf0ad8`) llegó cuando la interfaz ya
+esperaba el de 2077 y la devolvió a la vista en vivo antes de tiempo; negro y no franjas porque la
+vista acababa de arrancar. No hace falta un disparo: basta cualquier cosa que reanude la vista en
+vivo. M4S lo cubre por lo mismo que cubre 2076: sin ranura libre `0x5b8e0` no tiene adónde mudarla.
+No cubre 2081, 2088 ni 2040 (arranque).
+
+**Prueba E2E.** `tools/e2e_scripts.py`, 62 casos (dos nuevos, F25): M4S corrido sobre la estructura del
+volcado y, encima, la entrada en panorama leída del firmware de fábrica (`0x13d9b6–0x13d9c9`,
+`0x12b140`, `0x13dc6c`): piden 0 o 1.627.136 → dos ranuras o una; control con la llamada de `0x13d9c6`
+anulada (la cola de M4S sigue puesta).
+
+**Antes de la prueba en la cámara** (`sd_kit/PASOS.md`, paso 11): modo normal, sin exposición
+prolongada, sin escenas nocturnas, sin pasar por panorama; el disparador no debe responder durante
+unos segundos tras cada foto; se añaden la reproducción y el apagado durante el procesado, al final.

@@ -90,6 +90,14 @@ Cómo puede fallar el verificador (escrito antes del código; cada punto es un c
   F24. El kit diario (`m4_diario`) o su variante con M4S (`m4_diario_s`) no pasan el verificador, la
       variante nombra los scripts en otro orden (M4S antes de M4L encuentra el modo 0 y no escribe),
       o sus copias de M4L, M4Q, M4W, EET y EETV difieren de las del kit diario probado en la cámara.
+  F25. Se da por hecho que la reserva de cola de M4S dura hasta apagar, y no dura: `0x12b140` (el otro
+      escritor de `[S+0x14]`, F22) recibe de `0x13d99c` —preparación del panorama, modos `0x38`/`0x39`—
+      un 0 o el literal de `0x13db1c` según el byte que devuelve `0x54048`, y lo guarda si cabe en el
+      pool. La salida del panorama (`0x13dc6c`) sólo repone la cabeza (`0x12b100`). Se ejecuta M4S
+      sobre la estructura del volcado y después se aplica esa entrada, leída instrucción por
+      instrucción del firmware de fábrica (no de constantes de la prueba): con 0 el reparto vuelve a
+      dos ranuras de 14,1 MB y el RAW del modo 4 ya no cabe en una; con el literal queda una. Control:
+      el mismo firmware con la llamada de `0x13d9c6` anulada debe dar "la cola de M4S sigue puesta".
 
 Corre la CLI de verdad sobre carpetas armadas en work/e2e_scripts/. Artefacto:
 work/e2e_scripts/reporte.json (veredicto por caso, salida de la CLI y SHA-256 de cada script).
@@ -192,6 +200,28 @@ M4S_FABRICA = {
 }
 M4S_LLAMADAS = {0x12aba4: [0xf08f6], 0x12ab20: [0xf07a2], 0xf0758: [0x1fdb04], 0x12b140: [0x13d9c6]}
 M4S_TABLA_POOLS, M4S_GESTOR = 0x3e7c40, 0x4964dc     # tabla de pools (entradas de 0x18 B) y su gestor
+# F25: entrada y salida del panorama. Palabras de 16 bits (LE) del firmware de fábrica.
+PANO_BANDERA, PANO_LLAMADA, PANO_SALIDA = 0x13d9b8, 0x13d9c6, 0x13dc80   # bl 0x54048, bl 0x12b140, bl 0x12b100
+PANO_ENTRADA = {
+    0x13d9b6: 0xde00,                    # mov_s r14,0
+    0x13d9bc: 0xe080,                    # cmp_s r0,0          (resultado de 0x54048)
+    0x13d9be: 0xf204,                    # beq_s 0x13d9c4
+    0x13d9c2: 0xf003,                    # b_s 0x13d9c6
+    0x13d9c4: 0x70c9,                    # mov_s r0,r14        (0)
+}
+PANO_LITERAL = 0x13d9c0                  # ld_s r0,[pcl,N]: la otra rama
+PONER_COLA = {                           # 0x12b140: guarda r0 en [S+0x14] si r0 <= fin - base - cabeza
+    0x12b14c: 0x7208,                    # mov_s r2,r0
+    0x12b154: 0x8662,                    # ld_s r3,[r14,0x8]
+    0x12b15a: 0x86a3,                    # ld_s r13,[r14,0xc]
+    0x12b160: 0x2502, 0x12b162: 0x10c0,  # sub r0,r13,r3
+    0x12b164: 0x8664,                    # ld_s r3,[r14,0x10]
+    0x12b166: 0x7862,                    # sub_s r0,r0,r3
+    0x12b168: 0x7210,                    # cmp_s r2,r0
+    0x12b16a: 0xf705,                    # bhi_s 0x12b172 (no cabe: no escribe)
+    0x12b16c: 0xa645,                    # st_s r2,[r14,0x14]
+}
+PANO_SALE = {0x13dc7c: 0xde00, 0x13dc7e: 0x70c9, 0x13dc84: 0xadc0}   # mov_s r14,0; mov_s r0,r14; ...; stb_s r14,[r13,0]
 TABLAS = {'FOREIGN': 0x486334, 'SYSTEM': 0x4871f4, 'DEBUGGING': 0x487404}
 TIPOS = {0: 'int', 1: 'float', 2: 'str', 6: 'void'}
 # ORI: compuerta del sensor de orientación, leída en el desensamblado de 0xf02a0. El literal de
@@ -582,6 +612,51 @@ def revisar_m4s(crudo):
     return not problemas, f'{len(estados)} estados; problemas: {problemas}'
 
 
+def destino_bl(fw, pc):
+    """Destino de un `bl` de 32 bits (25 bits de desplazamiento) en `pc`, o None si no lo es."""
+    h0, h1 = (int.from_bytes(fw[pc - STOCK_BASE + k:pc - STOCK_BASE + k + 2], 'little') for k in (0, 2))
+    w = h0 << 16 | h1
+    if w >> 27 != 1 or w >> 16 & 1 or not w >> 17 & 1:
+        return None
+    d = (w & 0xf) << 19 | (w >> 6 & 0x3ff) << 9 | w >> 18 & 0x1ff
+    return (pc & ~3) + ((d - (1 << 23) if d >> 22 else d) << 2)
+
+
+def cola_tras_panorama(fw, ram, crudo):
+    """F25: corre M4S sobre la estructura del volcado y aplica la entrada en panorama (0x13d99c) tal
+    como está en `fw`. Devuelve (problemas, {valor pedido: (cola que queda, ranuras)}, valor según el
+    volcado, quién repone al salir). Si `fw` no llama a 0x12b140 en 0x13d9c6, nadie pide nada."""
+    d = datos_m4s()
+    s, base, tam = d['s'], d['base'], d['tam']
+    mem = {}
+    for dir_ram, v in ((M4Q_MODO, 4), (s + 8, base), (s + 0xc, base + tam), (s + 0x10, 0), (s + 0x14, 0)):
+        mem.update({dir_ram + k: v >> 8 * k & 0xff for k in range(4)})
+    simular(crudo, mem)
+    r32 = lambda x: int.from_bytes(bytes(mem[x + k] for k in range(4)), 'little')
+    cabeza, cola = r32(s + 0x10), r32(s + 0x14)
+    w16 = lambda x: int.from_bytes(fw[x - STOCK_BASE:x - STOCK_BASE + 2], 'little')
+    w32 = lambda x: int.from_bytes(fw[x - STOCK_BASE:x - STOCK_BASE + 4], 'little')
+    problemas = [f'{x:#x}: {w16(x):#06x}' for t in (PANO_ENTRADA, PONER_COLA, PANO_SALE) for x in t if w16(x) != t[x]]
+    if destino_bl(fw, PANO_LLAMADA) != 0x12b140:
+        return problemas, {None: (cola, (tam - cabeza - cola) // d['ranura'])}, None, destino_bl(fw, PANO_SALIDA)
+    carga = w16(PANO_LITERAL)
+    if carga >> 8 != 0xd0:                       # ld_s r0,[pcl,u8·4]
+        problemas.append(f'{PANO_LITERAL:#x}: {carga:#06x} no es ld_s r0,[pcl,N]')
+    literal = w32((PANO_LITERAL & ~3) + 4 * (carga & 0xff))
+    getter = destino_bl(fw, PANO_BANDERA)        # 0x54048: ld_s r0,[pcl,N]; ldb_s r0,[r0,0]; j_s [blink]
+    if getter is None or w16(getter) >> 8 != 0xd0 or (w16(getter + 2), w16(getter + 4)) != (0x8800, 0x7ee0):
+        problemas.append(f'{PANO_BANDERA:#x}: no llama a un lector de un byte')
+        bandera = None
+    else:
+        bandera = ram[w32((getter & ~3) + 4 * (w16(getter) & 0xff))]
+    resultado = {}
+    for pedido in (0, literal):                  # 0x12b140: sólo escribe si cabe
+        queda = pedido if pedido <= tam - cabeza else cola
+        resultado[pedido] = (queda, (tam - cabeza - queda) // d['ranura'])
+    segun_volcado = None if bandera is None else (literal if bandera else 0)
+    return problemas, resultado, segun_volcado, destino_bl(fw, PANO_SALIDA)
+
+
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
@@ -764,6 +839,25 @@ def main():
     anotar('m4s_control_valor_cambiado', 'F23', not ok and 'modo 4, estructura del volcado: log' in detalle, detalle)
     ok, detalle = revisar_m4s(mutar(m4s, 'IF m == 4 THEN 60', 'IF m == 0 THEN 60'))
     anotar('m4s_control_guardia_de_modo', 'F23', not ok and 'modo 0: log' in detalle and 'escrituras [(' in detalle, detalle)
+
+    # F25: la cola de M4S no sobrevive a la entrada en panorama; control con la llamada anulada
+    fwb, ramb = open(STOCK, 'rb').read(), open(RAM, 'rb').read()
+    cola_m4s = d['tam'] - M4S_RAW_MODO4
+    problemas, tras, volcado, repone = cola_tras_panorama(fwb, ramb, m4s)
+    anotar('m4s_cola_tras_panorama', 'F25',
+           not problemas and set(tras) == {0, 0x18d400} and tras[0] == (0, 2) and tras[0x18d400] == (0x18d400, 1)
+           and d['ranura'] < M4S_RAW_MODO4 <= d['tam'] - 0x18d400 and volcado == 0 and repone == 0x12b100
+           and llamadas[0x12b140] == [PANO_LLAMADA] and cola_m4s not in (v for v, _ in tras.values()),
+           f'M4S deja la cola en {cola_m4s}; 0x13d99c pide {sorted(k for k in tras if k is not None)} -> (cola, ranuras) '
+           f'{[tras[k] for k in sorted(tras, key=str)]}; con la bandera del volcado pide {volcado}; al salir del '
+           f'panorama se llama a {repone and hex(repone)} (cabeza), no a 0x12b140; ranura {d["ranura"]} B < RAW '
+           f'{M4S_RAW_MODO4} B; palabras distintas: {problemas}')
+    anulado = bytearray(fwb)
+    anulado[PANO_LLAMADA - STOCK_BASE:PANO_LLAMADA - STOCK_BASE + 4] = bytes.fromhex('e078e078')   # nop_s; nop_s
+    problemas, tras, volcado, repone = cola_tras_panorama(bytes(anulado), ramb, m4s)
+    anotar('m4s_control_panorama_sin_llamada', 'F25',
+           not problemas and tras == {None: (cola_m4s, 1)},
+           f'con 0x13d9c6 anulada: {tras}; palabras distintas: {problemas}')
 
     # F24: el kit diario y su variante con M4S, tal como van a la SD
     for kit in ('m4_diario', 'm4_diario_s'):

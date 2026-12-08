@@ -34,6 +34,9 @@ balance automático; con `M4L` sin flash no lo calcula y el JPG sale cálido sal
 - **Tras encender, espera a que desaparezca "Run…"** (unos 10 s con el kit diario) antes de disparar.
 - **Sin ráfaga ni panorama** con el kit de 12 bits: el RAW de 21 MB ocupa las dos ranuras de memoria que
   la cámara reserva para dos fotos seguidas.
+- **Sin exposición prolongada ni escenas nocturnas** (exposiciones de 0,5 s o más) con el kit de
+  12 bits: la cámara toma un segundo cuadro en la segunda ranura, que el RAW de 21 MB ya ocupa. Leído en
+  el código, sin probar en la cámara.
 - **Sin zoom digital.** El zoom óptico sí.
 - **Apaga antes de cambiar de kit** y antes de sacar la SD. No mezcles kits en una misma sesión.
 - **Interior con luz cálida: preset Tungsteno** en el menú de balance de blancos. Con M4L y sin flash el
@@ -183,6 +186,7 @@ JPG de la cámara.
 | `no se pudo convertir` en el resumen | RAW truncado (cámara apagada o colgada al guardar). La copia queda en `dump/<fecha>/`; las demás fotos se convierten igual |
 | RAW sin JPG | Normal en modo 3 o si la cámara se colgó o se apagó mientras procesaba (por ejemplo, por disparar encima de la foto anterior): el DNG se hace igual, con el balance de la escena |
 | JPG con franjas de ruido violeta o un bloque negro abajo | Se tocó el disparador antes de que terminara de procesar esa foto. El RAW está bien: usa el DNG. Espera 15 s entre fotos |
+| JPG entero en colores falsos (violeta, amarillo, tres copias apiladas, banda gris) y RAW de 14,1 MB | Se disparó mientras la cámara mostraba "Run…" tras encender: la foto se capturó antes de que M4L pusiera el modo 4. El RAW (8 bits) está bien: usa el DNG. Tras encender, espera a que desaparezca "Run…" |
 | El JPG de la cámara sale naranja | M4L sin flash con balance automático: usa el preset Tungsteno, o quédate con el DNG |
 | La revisión sale con ruido o verdosa | Falta `M4Q` (ruido) o `M4W` (verde) en `BatchScripts.txt` |
 | La cámara se cuelga | Batería y SD fuera unos segundos. Revisa el `.LOG` del script en `dump/<fecha>/` |
