@@ -87,8 +87,9 @@ def proteger(sd, activar):
 
 
 def importar(sd, copias, fotos, *extra, origen=None):
+    # --rotar no: aquí se prueba el giro pedido a mano (--verticales); el automático, en e2e_orientacion.py
     p = subprocess.run([os.path.join(RAIZ, 'importar'), '--origen', origen or os.path.join(sd, 'DCIM', '101KM531'),
-                        '--copias', copias, '--destino', fotos, '--fecha', FECHA, *extra], capture_output=True, text=True)
+                        '--copias', copias, '--destino', fotos, '--fecha', FECHA, '--rotar', 'no', *extra], capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -272,8 +273,8 @@ def main():
            os.path.isdir(dia2) and sha(os.path.join(dia2, 'M4L.LOG')) == sha_log
            and sha(os.path.join(dia, 'M4L.LOG')) == sha(os.path.join(DUMP, 'raw20/M4L.LOG')))
     d2 = sorted(os.listdir(pics2)) if os.path.isdir(pics2) else []
-    exigir('tercera pasada: DNG de lo nuevo, apaisados', d2 == ['101_2019.DNG', '101_2021.DNG', '101_2021.JPG', 'resumen.json']
-           and all(mostrado(os.path.join(pics2, n)).size[0] > mostrado(os.path.join(pics2, n)).size[1] for n in d2 if n != 'resumen.json'), d2)
+    exigir('tercera pasada: DNG de lo nuevo, apaisados', d2 == ['101_2019.DNG', '101_2021.DNG', '101_2021.JPG', 'orientacion.json', 'resumen.json']
+           and all(mostrado(os.path.join(pics2, n)).size[0] > mostrado(os.path.join(pics2, n)).size[1] for n in d2 if not n.endswith('.json')), d2)
     exigir('SD intacta tras la tercera pasada', foto_sd(sd) == antes)
     exigir('en toda la prueba no apareció nada en la SD fuera de lo que puso la prueba',
            sorted(os.listdir(sd)) == ['Batch', 'DCIM'] and not [f for f in os.listdir(dcim) if 'parcial' in f or f.endswith('.json')])

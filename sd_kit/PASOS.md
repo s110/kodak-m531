@@ -171,7 +171,9 @@ Al terminar cada tramo, Claude guarda la SD en el siguiente `dump/rawN` con `SHA
 
 ## Paso 8 — Fotos y revisión sin girar (ORI: sensor de orientación sin lectura, sólo RAM)
 Análisis: `../NOTAS.md`, sección "Fotos horizontales guardadas en vertical". ORI no corrió todavía en la
-cámara. Antes: `python3 -I tools/e2e_scripts.py` (41 casos). Quickview en **On**.
+cámara. **Opcional desde el 2026-12-07**: las fotos de uso real ya contestaron el 8a (sensor atascado: los
+60 JPG sanos llevan el mismo giro) y la orientación se decide al importar por el contenido
+(`tools/orientacion.py`); ORI no entra al kit diario. Antes: `python3 -I tools/e2e_scripts.py` (41 casos). Quickview en **On**.
 
 ### 8a — Control sin ORI (separa "picado" de "sensor atascado"; no cambia nada en la SD)
 Con el kit que ya esté en la SD, o sin `Batch/`:
@@ -279,7 +281,7 @@ Antes: `python3 -I tools/e2e_scripts.py` (53 casos). Quickview en **On**. Zoom d
    balance fijo evita el AWB del modo 4.
 8. No usar el modo 0 con este kit cargado: apagar primero.
 
-## Paso 11 — M4S: un solo disparo en memoria (kit diario + M4S, sólo RAM) — por probar
+## Paso 11 — M4S: un solo disparo en memoria (kit diario + M4S, sólo RAM) — probado 2026-12-08 (ver NOTAS.md)
 Análisis: `../NOTAS.md`, secciones "Prueba de estrés del kit diario" (2026-11-13) y "Revisión de M4S
 antes de probarlo en la cámara" (2026-12-07). Con el RAW de 21,15 MB, tocar el disparador mientras la
 foto anterior se procesa daña su JPG: la memoria del RAW está repartida en dos ranuras de 14,1 MB, el

@@ -2,15 +2,17 @@
 """Importa las fotos de la SD de la M531: copia verificada + DNG listos para abrir.
 
 uso:  ./importar                       (con la SD montada; equivale a .venv/bin/python tools/importar_sd.py)
-      ./importar --verticales 2031,2034-2036      esas fotos se tomaron con la cámara en vertical
+      ./importar --rotar no                       sin decidir la orientación: todo apaisado, como el sensor
       ./importar --origen CARPETA --copias DIR --destino DIR --fecha AAAA-MM-DD
 
 Qué hace, en orden:
   1. Lee "/Volumes/NO NAME/DCIM/101KM531" (RAW y JPG) y los .LOG de la carpeta Batch de la SD.
   2. Copia lo que no estaba ya importado a <copias>/<fecha>/ y verifica cada copia con SHA-256
      (lo leído de la SD contra lo releído del disco). Deja SHA256SUMS en la carpeta.
-  3. Convierte cada RAW a DNG en <destino>/<fecha>/, con su JPG al lado.
-  4. Imprime un resumen. Código de salida 1 si algo falló.
+  3. Convierte cada RAW a DNG en <destino>/<fecha>/, con su JPG al lado. La orientación de los dos sale
+     del contenido de la foto (tools/orientacion.py): sólo cambia la etiqueta, no los píxeles.
+  4. Imprime un resumen, con las fotos cuya orientación quedó en duda (también en orientacion.json, que
+     el conversor usa para señalarlas). Código de salida 1 si algo falló.
 
 Por omisión: copias en dump/ de la repo, destino /Volumes/Datos/personal/Fotos/m531_dng, fecha de hoy (el reloj de la
 cámara no es fiable). La SD sólo se lee: todos sus archivos se abren en modo lectura y el programa se
@@ -34,6 +36,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(AQUI)
 sys.path.insert(0, AQUI)
 import m531raw  # noqa: E402
+import orientacion  # noqa: E402
 
 ORIGEN = '/Volumes/NO NAME/DCIM/101KM531'
 DESTINO = '/Volumes/Datos/personal/Fotos/m531_dng'   # en el NVMe, no en el disco interno
@@ -116,6 +119,17 @@ def descripcion(info):
     return FORMATOS.get(info['tamanos'][0], f"{info['packing']} {info['ancho']}x{info['alto']}")
 
 
+NOMBRES_GIRO = {v: k for k, v in m531raw.GIROS.items()}
+
+
+def orientar_jpg_suelto(jpg, notas):
+    """Un JPG sin RAW: su etiqueta sale de su propio contenido (o, si es de cuando el sensor de la cámara
+    funcionaba, queda como la cámara lo guardó)."""
+    d = orientacion.decidir_jpg(jpg)
+    m531raw.poner_orientacion(jpg, m531raw._ETIQUETA_GIRO[d['giro']])
+    notas[os.path.splitext(os.path.basename(jpg))[0]] = orientacion.resumen_decision(d)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--origen', default=ORIGEN, help='carpeta DCIM de la SD (por omisión %(default)s)')
@@ -123,10 +137,12 @@ def main(argv=None):
     ap.add_argument('--copias', default=os.path.join(RAIZ, 'dump'), help='dónde guardar las copias verificadas')
     ap.add_argument('--destino', default=DESTINO, help='dónde dejar DNG y JPG')
     ap.add_argument('--fecha', default=datetime.date.today().isoformat(), help='nombre de la carpeta del día')
-    ap.add_argument('--rotar', choices=list(m531raw.GIROS) + ['camara'], default='no',
-                    help='giro de todas las fotos: no = apaisadas como el sensor (por omisión), izq = vertical '
-                         'como gira la cámara, der, 180, camara = lo que hizo la cámara con cada JPG')
-    ap.add_argument('--verticales', default='', help='números de foto tomadas en vertical (giro izq), p. ej. 2031,2034-2036')
+    ap.add_argument('--rotar', choices=['auto'] + list(m531raw.GIROS) + ['camara'], default='auto',
+                    help='giro de las fotos: auto = cada una según su contenido (por omisión), no = apaisadas como '
+                         'el sensor, izq = vertical como gira la cámara, der, 180, camara = lo que hizo la cámara '
+                         'con cada JPG')
+    ap.add_argument('--verticales', default='', help='fuerza el giro izq en estas fotos, p. ej. 2031,2034-2036 '
+                                                     '(ya no hace falta: queda para corregir a mano)')
     ap.add_argument('--balance', choices=['auto', 'camara', 'fijo'], default='auto')
     ap.add_argument('--abrir', action='store_true', help='abrir la carpeta de DNG en darktable al terminar')
     a = ap.parse_args(argv)
@@ -232,7 +248,7 @@ def main(argv=None):
 
     # ---- DNG: cada RAW de la carpeta del día que aún no lo tiene
     salida = os.path.join(destino, sufijo)
-    hechos, filas = 0, []
+    hechos, filas, notas = 0, [], {}
     if os.path.isdir(carpeta):
         ruta_resumen = os.path.join(salida, 'resumen.json')
         try:
@@ -251,8 +267,15 @@ def main(argv=None):
                 # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
                 if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
                     shutil.copy2(os.path.join(carpeta, n), jpg_copia)
-                    giro = m531raw.giro_jpg(jpg_copia) if giro_n == 'camara' else m531raw.GIROS[giro_n]
-                    m531raw.orientar(jpg_copia, giro)
+                    if giro_n != 'auto':
+                        giro = m531raw.giro_jpg(jpg_copia) if giro_n == 'camara' else m531raw.GIROS[giro_n]
+                        m531raw.orientar(jpg_copia, giro)
+                    elif os.path.exists(os.path.join(salida, f'{pre}_{num}.DNG')):
+                        # su RAW ya se convirtió (va antes en la lista: 'O' < '_'): el JPG, igual que su DNG
+                        etq = orientacion.leer_etiqueta(os.path.join(salida, f'{pre}_{num}.DNG'))
+                        m531raw.orientar(jpg_copia, {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}.get(etq, 0))
+                    else:
+                        orientar_jpg_suelto(jpg_copia, notas)   # sin RAW, o con uno que no se pudo convertir
                 continue
             if letra != 'O':
                 continue                                   # el campo 'b' acompaña a su 'O'
@@ -273,17 +296,31 @@ def main(argv=None):
                     os.remove(dng + '.parcial')
                 errores.append(f'{n}: no se pudo convertir ({e})')
                 resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
+                if giro_n == 'auto' and os.path.exists(jpg_copia) and f'{pre}_{num}' not in notas:
+                    orientar_jpg_suelto(jpg_copia, notas)      # sin DNG, el JPG se decide solo
                 continue
             hechos += 1
+            if os.path.exists(jpg_copia):
+                m531raw.orientar(jpg_copia, info['giro'])      # el JPG, igual que su DNG
+            auto = info.get('orientacion_auto')
+            notas[f'{pre}_{num}'] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
+            duda = bool(auto) and not auto['segura']
             resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
-                              blanco=info['blanco'], giro=giro_n, jpg=con_jpg)
+                              blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
+            if auto:
+                resumen[n]['orientacion'] = auto
             filas.append(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
-                         f"{'vertical' if info['giro'] % 2 else 'apaisada'}  {'con JPG' if con_jpg else 'sin JPG'}")
+                         f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}")
         if resumen:
             json.dump(sorted(resumen.values(), key=lambda x: x['raw']), open(ruta_resumen, 'w'), indent=1, ensure_ascii=False)
+        orientacion.anotar(salida, notas)
     print(f'DNG nuevos: {hechos} en {salida}' if hechos else 'DNG nuevos: 0')
     for f in filas:
         print(f)
+    dudosas = orientacion.dudosas(notas)
+    if dudosas:
+        print(f'Orientación en duda ({len(dudosas)}; salen con el giro más probable, revisar en ./conversor): '
+              + ', '.join(d[4:] for d in dudosas))
     if errores:
         print(f'ERRORES ({len(errores)}):')
         for e in errores:

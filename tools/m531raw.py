@@ -5,6 +5,7 @@ uso:
   m531raw.py info ARCHIVO [ARCHIVO2]              detecta formato y lo informa
   m531raw.py dng  ARCHIVO [ARCHIVO2] -o SALIDA.dng [--bits N --packing P --width W
                   --layout L --cfa RGGB --black N --white N --balance B --rotar G]
+                  (--rotar auto, por omisión: la orientación sale del contenido; tools/orientacion.py)
   m531raw.py rotar --rotar {no,izq,der,180} ARCHIVO.DNG|JPG ...   cambia sólo la etiqueta de orientación
 
 El firmware guarda el RAW sin cabecera, en uno o dos archivos por disparo: 101O####.raw y
@@ -23,6 +24,7 @@ detecta de los datos:
     forzar con --cfa. Ver tools/RAW_FALLAS.md.
 """
 import argparse
+import contextlib
 import json
 import os
 import struct
@@ -539,7 +541,9 @@ PERFILES = {
     # modo 4: contenedor de 12 bits empaquetado (orden lsb medido), datos de 10 bits lineales con el negro
     # ya restado (máximo 1020 en las fotos 1972–1974). El JPG de este modo sale con el color corrido:
     # el balance no se toma de él, sino de la propia escena (elegir_balance) con reserva a un neutro fijo.
-    21_150_720: dict(bits=12, ancho=4320, blanco=1023, negro=0, balance_jpg=False, neutro='modo4',
+    # El orden va fijo: detectarlo foto a foto falló en 4 de 106 (2022, 2062, 2085 y 2094 salían con
+    # p12_msb, o sea con los colores solarizados; ver NOTAS.md, 2026-12-07).
+    21_150_720: dict(packing='p12_lsb', ancho=4320, blanco=1023, negro=0, balance_jpg=False, neutro='modo4',
                      decodificar10=True),
     17_625_600: dict(bits=10, ancho=4320),  # modo 2: 10 bits empaquetado
 }
@@ -739,10 +743,19 @@ def convertir(archivos, salida=None, bits=None, packing=None, width=None, layout
     neutro = elegir_balance(archivos[0], img, info, negro, blanco, balance)
     info['neutro'] = [round(x, 4) for x in neutro]
     info['matriz'] = matriz
-    # Orientación: por omisión la del sensor (apaisado). La cámara gira el JPG según un sensor de
-    # orientación que en las tomas de prueba contesta "vertical" casi siempre (30 de 34 fotos giradas de
-    # más), y deja la etiqueta en 1: el JPG no dice cómo se sostuvo la cámara. --rotar lo decide a mano.
-    info['giro'] = giro_pedido(rotar, archivos[0])
+    # Orientación. La cámara gira el JPG según un sensor de orientación que contesta siempre lo mismo
+    # (60 de 60 pares de la SD de uso real, tomados de las tres maneras, salen girados igual) y deja la
+    # etiqueta en 1: el JPG no dice cómo se sostuvo la cámara. 'auto' decide por el contenido; 'no' deja
+    # el cuadro del sensor (apaisado) y los demás valores lo fijan a mano.
+    if rotar == 'auto':
+        # Por el contenido (tools/orientacion.py): caras y escena, con Vision de macOS. Lo que no queda
+        # claro sale con el giro más probable y info['orientacion_auto']['segura'] en False.
+        import orientacion
+        d = orientacion.decidir_raw(img, info['cfa'], negro, blanco, neutro, _jpg_hermano(archivos[0]))
+        info['giro'] = d['giro']
+        info['orientacion_auto'] = dict(orientacion.resumen_decision(d), miradas=d.get('miradas', []))
+    else:
+        info['giro'] = giro_pedido(rotar, archivos[0])
     info['orientacion'] = _ETIQUETA_GIRO[info['giro']]
     escribir_dng(salida, img, info['cfa'], negro, blanco, neutro=neutro, orientacion=info['orientacion'],
                  ccm=CCM_M531 if matriz == 'm531' else None)
@@ -766,16 +779,25 @@ def main():
     ap.add_argument('--balance', choices=['auto', 'camara', 'fijo'], default='auto',
                     help='auto = por foto (ver elegir_balance); camara = ganancias del JPG (preset o flash); '
                          'fijo = neutro fijo')
-    ap.add_argument('--rotar', choices=list(GIROS) + ['camara'], default='no',
-                    help='giro del DNG respecto del sensor: no = apaisado (por omisión), izq = vertical como '
-                         'lo gira la cámara, der, 180, camara = igual que el JPG hermano')
+    ap.add_argument('--rotar', choices=['auto'] + list(GIROS) + ['camara'], default='auto',
+                    help='giro del DNG respecto del sensor: auto = por el contenido de la foto (por omisión; '
+                         'ver tools/orientacion.py), no = apaisado, izq = vertical como lo gira la cámara, '
+                         'der, 180, camara = igual que el JPG hermano')
     ap.add_argument('--invertir-campos', action='store_true', help='el orden de los campos no se detecta; usar si los colores salen cambiados')
     a = ap.parse_args()
     if a.accion == 'rotar':
-        if a.rotar == 'camara':
-            sys.exit('rotar: indicar el giro con --rotar no, izq, der o 180')
+        if a.rotar in ('camara', 'auto'):
+            sys.exit('rotar: indicar el giro con --rotar no, izq, der o 180 (para decidirlo por el contenido: '
+                     'tools/orientacion.py arreglar CARPETA)')
         for r in a.archivos:
-            print(r, 'girado' if orientar(r, GIROS[a.rotar]) else 'sin etiqueta de orientación: no se tocó')
+            hecho = orientar(r, GIROS[a.rotar])
+            print(r, 'girado' if hecho else 'sin etiqueta de orientación: no se tocó')
+            if hecho:                                     # girada a mano: que `orientacion.py arreglar` no la pise
+                import orientacion
+                base = os.path.splitext(os.path.basename(r))[0]
+                with contextlib.suppress(OSError):
+                    orientacion.anotar(os.path.dirname(os.path.abspath(r)),
+                                       {base: dict(giro=GIROS[a.rotar], segura=True, manual=True, motivo=f'girada a mano ({a.rotar})')})
         return
     if len(a.archivos) > 2:
         sys.exit('máximo dos archivos (los dos campos de un disparo)')

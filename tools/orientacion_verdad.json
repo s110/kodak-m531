@@ -1,0 +1,640 @@
+{
+ "_": [
+  "Verdad de orientación hecha a ojo, foto por foto, el 2026-12-07 (hojas de contacto de los JPG y vistas de los RAW).",
+  "giro = cuartos de vuelta a la izquierda respecto del sensor con que la foto se ve derecha (0 apaisada, 1 izq, 2 180, 3 der);",
+  "null = la foto no tiene arriba (picado sobre flores, mesa, tela): no cuenta ni a favor ni en contra.",
+  "En fabrica el giro es respecto de los píxeles del JPG como los guardó la cámara."
+ ],
+ "uso_real": {
+  "carpeta": "/Volumes/Datos/PhotoVault/PROGRADE_SD-6de3f5d1/DCIM/100KM531",
+  "prefijo": "100",
+  "nota": "SD de uso diario, 2040–2102. 2040 no tiene RAW. 2081 y 2088 tienen el JPG dañado (verdad vista en el RAW). 2053 es una persona acostada vista desde arriba y 2095 está movida: la verdad es la lectura del dueño.",
+  "fotos": {
+   "2040": [
+    0,
+    "persona"
+   ],
+   "2041": [
+    1,
+    "persona"
+   ],
+   "2042": [
+    0,
+    "objeto"
+   ],
+   "2043": [
+    1,
+    "objeto"
+   ],
+   "2044": [
+    0,
+    "persona"
+   ],
+   "2045": [
+    1,
+    "animal"
+   ],
+   "2046": [
+    3,
+    "persona"
+   ],
+   "2047": [
+    3,
+    "persona"
+   ],
+   "2048": [
+    3,
+    "persona"
+   ],
+   "2049": [
+    3,
+    "persona"
+   ],
+   "2050": [
+    3,
+    "persona"
+   ],
+   "2051": [
+    3,
+    "persona"
+   ],
+   "2052": [
+    0,
+    "picado"
+   ],
+   "2053": [
+    0,
+    "persona acostada"
+   ],
+   "2054": [
+    1,
+    "persona"
+   ],
+   "2055": [
+    1,
+    "persona"
+   ],
+   "2056": [
+    null,
+    "picado sin arriba"
+   ],
+   "2057": [
+    3,
+    "persona"
+   ],
+   "2058": [
+    1,
+    "persona"
+   ],
+   "2059": [
+    1,
+    "persona"
+   ],
+   "2060": [
+    1,
+    "objeto"
+   ],
+   "2061": [
+    0,
+    "objeto con texto"
+   ],
+   "2062": [
+    0,
+    "objeto con texto"
+   ],
+   "2063": [
+    0,
+    "objeto con texto"
+   ],
+   "2064": [
+    1,
+    "persona"
+   ],
+   "2065": [
+    1,
+    "persona"
+   ],
+   "2066": [
+    0,
+    "persona"
+   ],
+   "2067": [
+    1,
+    "objeto"
+   ],
+   "2068": [
+    1,
+    "persona"
+   ],
+   "2069": [
+    null,
+    "picado sin arriba"
+   ],
+   "2070": [
+    1,
+    "persona"
+   ],
+   "2071": [
+    1,
+    "persona"
+   ],
+   "2072": [
+    1,
+    "persona"
+   ],
+   "2073": [
+    1,
+    "persona"
+   ],
+   "2074": [
+    1,
+    "persona"
+   ],
+   "2075": [
+    1,
+    "persona"
+   ],
+   "2076": [
+    1,
+    "persona"
+   ],
+   "2077": [
+    null,
+    "picado sin arriba"
+   ],
+   "2078": [
+    1,
+    "persona"
+   ],
+   "2079": [
+    1,
+    "persona"
+   ],
+   "2080": [
+    1,
+    "persona"
+   ],
+   "2081": [
+    1,
+    "persona"
+   ],
+   "2082": [
+    1,
+    "persona"
+   ],
+   "2083": [
+    1,
+    "objeto"
+   ],
+   "2084": [
+    1,
+    "objeto"
+   ],
+   "2085": [
+    1,
+    "persona"
+   ],
+   "2086": [
+    1,
+    "persona"
+   ],
+   "2087": [
+    1,
+    "persona"
+   ],
+   "2088": [
+    1,
+    "persona"
+   ],
+   "2089": [
+    1,
+    "persona"
+   ],
+   "2090": [
+    1,
+    "persona"
+   ],
+   "2091": [
+    1,
+    "persona"
+   ],
+   "2092": [
+    0,
+    "persona"
+   ],
+   "2093": [
+    0,
+    "persona"
+   ],
+   "2094": [
+    0,
+    "persona"
+   ],
+   "2095": [
+    0,
+    "movida"
+   ],
+   "2096": [
+    1,
+    "persona"
+   ],
+   "2097": [
+    1,
+    "persona"
+   ],
+   "2098": [
+    0,
+    "picado"
+   ],
+   "2099": [
+    0,
+    "objeto con texto"
+   ],
+   "2100": [
+    0,
+    "picado"
+   ],
+   "2101": [
+    0,
+    "picado"
+   ],
+   "2102": [
+    0,
+    "picado"
+   ]
+  }
+ },
+ "pruebas": {
+  "raiz": "dump",
+  "prefijo": "101",
+  "nota": "Fotos de prueba de los scripts (1961–2037), casi todas en picado sobre el escritorio. [giro, categoría, ruta del JPG]",
+  "fotos": {
+   "1961": [
+    1,
+    "objeto",
+    "dump/2026-11-13/101_1961.JPG"
+   ],
+   "1963": [
+    1,
+    "persona",
+    "dump/2026-11-13/101_1963.JPG"
+   ],
+   "1964": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_1964.JPG"
+   ],
+   "1965": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_1965.JPG"
+   ],
+   "1966": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_1966.JPG"
+   ],
+   "1967": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_1967.JPG"
+   ],
+   "1970": [
+    0,
+    "picado",
+    "dump/raw2/101_1970.JPG"
+   ],
+   "1971": [
+    null,
+    "picado sin arriba",
+    "dump/raw2/101_1971.JPG"
+   ],
+   "1972": [
+    0,
+    "picado",
+    "dump/raw3/101_1972.JPG"
+   ],
+   "1973": [
+    0,
+    "picado",
+    "dump/raw3/101_1973.JPG"
+   ],
+   "1974": [
+    0,
+    "picado",
+    "dump/raw3/101_1974.JPG"
+   ],
+   "1975": [
+    0,
+    "picado",
+    "dump/raw4/101_1975.JPG"
+   ],
+   "1976": [
+    0,
+    "picado",
+    "dump/raw4/101_1976.JPG"
+   ],
+   "1977": [
+    0,
+    "picado",
+    "dump/raw4/101_1977.JPG"
+   ],
+   "1978": [
+    0,
+    "picado",
+    "dump/raw5/101_1978.JPG"
+   ],
+   "1979": [
+    0,
+    "picado",
+    "dump/raw5/101_1979.JPG"
+   ],
+   "1980": [
+    0,
+    "picado",
+    "dump/raw5/101_1980.JPG"
+   ],
+   "1981": [
+    0,
+    "picado",
+    "dump/raw6/101_1981.JPG"
+   ],
+   "1982": [
+    0,
+    "picado",
+    "dump/raw6/101_1982.JPG"
+   ],
+   "1983": [
+    0,
+    "picado",
+    "dump/raw8/101_1983.JPG"
+   ],
+   "1984": [
+    0,
+    "picado",
+    "dump/raw8/101_1984.JPG"
+   ],
+   "1985": [
+    0,
+    "picado",
+    "dump/raw8/101_1985.JPG"
+   ],
+   "1986": [
+    0,
+    "picado",
+    "dump/raw8/101_1986.JPG"
+   ],
+   "1988": [
+    0,
+    "picado",
+    "dump/raw10/101_1988.JPG"
+   ],
+   "1989": [
+    0,
+    "picado",
+    "dump/raw10/101_1989.JPG"
+   ],
+   "1994": [
+    0,
+    "picado",
+    "dump/raw13/101_1994.JPG"
+   ],
+   "1995": [
+    0,
+    "picado",
+    "dump/raw13/101_1995.JPG"
+   ],
+   "1996": [
+    0,
+    "picado",
+    "dump/raw14/101_1996.JPG"
+   ],
+   "1997": [
+    0,
+    "picado",
+    "dump/raw14/101_1997.JPG"
+   ],
+   "1998": [
+    0,
+    "picado",
+    "dump/raw14/101_1998.JPG"
+   ],
+   "1999": [
+    0,
+    "picado",
+    "dump/raw14/101_1999.JPG"
+   ],
+   "2000": [
+    0,
+    "picado",
+    "dump/raw14/101_2000.JPG"
+   ],
+   "2001": [
+    0,
+    "picado",
+    "dump/raw14/101_2001.JPG"
+   ],
+   "2002": [
+    0,
+    "picado",
+    "dump/raw15/101_2002.JPG"
+   ],
+   "2003": [
+    1,
+    "objeto",
+    "dump/raw15/101_2003.JPG"
+   ],
+   "2004": [
+    1,
+    "objeto",
+    "dump/raw15/101_2004.JPG"
+   ],
+   "2005": [
+    1,
+    "objeto",
+    "dump/raw15/101_2005.JPG"
+   ],
+   "2006": [
+    0,
+    "picado",
+    "dump/raw16/101_2006.JPG"
+   ],
+   "2007": [
+    1,
+    "objeto",
+    "dump/raw16/101_2007.JPG"
+   ],
+   "2008": [
+    0,
+    "picado",
+    "dump/raw16/101_2008.JPG"
+   ],
+   "2009": [
+    null,
+    "picado sin arriba",
+    "dump/raw16/101_2009.JPG"
+   ],
+   "2010": [
+    0,
+    "picado",
+    "dump/raw17/101_2010.JPG"
+   ],
+   "2011": [
+    0,
+    "picado",
+    "dump/raw17/101_2011.JPG"
+   ],
+   "2012": [
+    0,
+    "picado",
+    "dump/raw18/101_2012.JPG"
+   ],
+   "2013": [
+    null,
+    "picado sin arriba",
+    "dump/raw18/101_2013.JPG"
+   ],
+   "2014": [
+    1,
+    "objeto",
+    "dump/raw18/101_2014.JPG"
+   ],
+   "2015": [
+    0,
+    "picado",
+    "dump/raw19/101_2015.JPG"
+   ],
+   "2016": [
+    1,
+    "objeto",
+    "dump/raw19/101_2016.JPG"
+   ],
+   "2017": [
+    null,
+    "picado sin arriba",
+    "dump/raw19/101_2017.JPG"
+   ],
+   "2018": [
+    0,
+    "picado",
+    "dump/raw19/101_2018.JPG"
+   ],
+   "2019": [
+    0,
+    "picado",
+    "dump/raw20/101_2019.JPG"
+   ],
+   "2020": [
+    0,
+    "picado",
+    "dump/raw20/101_2020.JPG"
+   ],
+   "2021": [
+    0,
+    "picado",
+    "dump/raw20/101_2021.JPG"
+   ],
+   "2022": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2022.JPG"
+   ],
+   "2023": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2023.JPG"
+   ],
+   "2024": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2024.JPG"
+   ],
+   "2025": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2025.JPG"
+   ],
+   "2026": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2026.JPG"
+   ],
+   "2027": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2027.JPG"
+   ],
+   "2028": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2028.JPG"
+   ],
+   "2030": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2030.JPG"
+   ],
+   "2031": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2031.JPG"
+   ],
+   "2032": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2032.JPG"
+   ],
+   "2033": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2033.JPG"
+   ],
+   "2034": [
+    0,
+    "picado",
+    "dump/2026-11-13/101_2034.JPG"
+   ],
+   "2035": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2035.JPG"
+   ],
+   "2036": [
+    null,
+    "picado sin arriba",
+    "dump/2026-11-13/101_2036.JPG"
+   ],
+   "2037": [
+    1,
+    "objeto",
+    "dump/2026-11-13/101_2037.JPG"
+   ]
+  }
+ },
+ "fabrica": {
+  "carpeta": "dump/sd_original/archivos/DCIM",
+  "nota": "Tarjeta de fábrica (728 JPG, sensor de orientación funcionando). Verdad = como la guardó la cámara, salvo `mal_guardadas`. Se miraron una por una todas las fotos en que las caras o la escena contradicen a la cámara.",
+  "mal_guardadas": {
+   "P1000018.JPG": 3,
+   "P1000019.JPG": 3,
+   "P1000020.JPG": 3,
+   "101_1885.JPG": 3
+  },
+  "acostadas_o_apoyadas": [
+   "P1000026.JPG",
+   "101_1190.JPG",
+   "101_1325.JPG",
+   "101_1459.JPG",
+   "101_1721.JPG",
+   "101_1722.JPG",
+   "101_1745.JPG",
+   "101_1753.JPG"
+  ],
+  "inclinadas_45": [
+   "101_1477.JPG",
+   "101_1478.JPG",
+   "101_1479.JPG",
+   "101_1886.JPG"
+  ]
+ }
+}

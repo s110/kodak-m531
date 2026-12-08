@@ -1955,3 +1955,152 @@ anulada (la cola de M4S sigue puesta).
 **Antes de la prueba en la cámara** (`sd_kit/PASOS.md`, paso 11): modo normal, sin exposición
 prolongada, sin escenas nocturnas, sin pasar por panorama; el disparador no debe responder durante
 unos segundos tras cada foto; se añaden la reproducción y el apagado durante el procesado, al final.
+
+## 2026-12-07 — Orientación: el sensor de la cámara está atascado; se decide por el contenido
+
+**Síntoma.** En el uso real (SD PROGRADE, 100_2040–2102) las fotos salían acostadas: los DNG todos
+apaisados (así convertía el importador) y los JPG todos verticales, se sostuviera la cámara como se
+sostuviera.
+
+**Demostrado.**
+- *El sensor de orientación contesta siempre lo mismo.* Los 60 JPG sanos de esa SD son el RAW girado un
+  cuarto a la izquierda (correlación 0,91–0,995 con `np.rot90(raw, 1)`, el giro que mejor encaja en las 60).
+  Entre ellos hay fotos niveladas apaisadas de personas (2040, 2044, 2092, 2093), verticales (35) y
+  verticales con la cámara al revés (2046–2051, 2057): las tres clases llevan el mismo giro. No es el
+  picado (la hipótesis del 2026-11-12): es la hipótesis "sensor atascado" del paso 8a de `sd_kit/PASOS.md`.
+  El giro del JPG no lleva información y el RAW no guarda orientación.
+- *Con la tarjeta de fábrica el sensor funcionaba* (hasta junio de 2024): 728 JPG, 572 apaisados y 156
+  verticales; mirados uno por uno, 4 están mal guardados (P1000018–20 y 101_1885).
+- *La verdad de hoy* (hecha a ojo, `tools/orientacion_verdad.json`): de las 63 fotos de uso real, 35
+  verticales (giro izq), 18 apaisadas, 7 verticales al revés (giro der) y 3 sin arriba (flores y mesa
+  desde arriba). El "todo apaisado" de antes acertaba 18 de 60; "como el JPG", 35 de 60.
+- *Otro fallo, encontrado al hacer las vistas*: el orden de los 12 bits se detectaba por archivo y en 4 de
+  106 RAW de 21.150.720 B salía al revés (100O2062, 100O2085, 100O2094, 101O2022): DNG solarizado. Ese
+  tamaño sólo lo escribe el modo 4 lineal, siempre `p12_lsb`: queda fijo en el perfil (`m531raw.py` y
+  `web/src/nucleo/camaras/m531raw.ts`). Los DNG ya hechos de esas cuatro hay que reconvertirlos.
+- *La importación vieja dañó JPG buenos*: en `m531_dng/2026-11-13` hay 160 JPG sin RAW con etiqueta 6
+  ("apaisar"); 154 son verticales de fábrica que la cámara había guardado bien.
+
+**Qué se hizo** (`tools/orientacion.py`, `tools/vision/m531_vision.swift`; nada sale del Mac).
+- Un ayudante en Swift (se compila solo la primera vez, `tools/vision/.build/`) le pide a Vision de macOS,
+  para la imagen en sus cuatro posiciones: caras (dirección boca → ojos), texto, animales y el vector de
+  escena (`VNGenerateImageFeaturePrint`, revisión 2 fijada, recorte cuadrado centrado para que no pueda
+  saber si el archivo es apaisado o vertical).
+- *Escena*: un clasificador lineal sobre ese vector (768 pesos, `tools/vision/orientacion_modelo.json`),
+  entrenado sólo con las 728 fotos de fábrica (cada una en sus cuatro posiciones, etiqueta = la de la
+  cámara, con las 4 correcciones). No vio ninguna foto de la SD de hoy.
+- *Decisión* (`decidir`): por foto se miran dos imágenes, la vista del RAW y el JPG de la cámara si está
+  sano (se comprueba contra el RAW; 2081 y 2088, dañados, se descartan). **Segura** si la escena da
+  p ≥ 0,9 y ninguna cara nítida la contradice, o si una cara nítida coincide con la escena, o si un texto
+  o un animal claros coinciden con una escena de p ≥ 0,5. **Dudosa** en lo demás (sale el giro más probable,
+  marcado), y siempre que cara y escena no coinciden (alguien acostado).
+- Se escribe sólo la etiqueta: `Orientation` del DNG y del EXIF del JPG de al lado (dos bytes).
+- Las dudosas quedan en `orientacion.json` de la carpeta, en el resumen de `./importar`, en el registro y
+  el aviso del agente y como etiqueta **¿orientación?** en la ventana.
+- Un JPG sin RAW de antes de julio de 2024 se deja como lo guardó la cámara (marcado si el contenido lo
+  contradice con claridad, como 101_1885).
+- `--rotar auto` es el valor por omisión de `m531raw.py dng`, `./importar`, `convertir_carpeta.py`, el
+  agente y la ventana. `--rotar no|izq|der|180`, `--verticales` y ↺ ↻ siguen y quedan anotados como giro a
+  mano. `orientacion.py arreglar CARPETA [--aplicar]` corrige lo ya convertido.
+- **Reveal (web) no decide**: un navegador no tiene Vision y un detector de caras propio pediría un modelo
+  y WebAssembly que la CSP de la página hoy impide. La página lo dice y deja los botones ↺ ↻. Con el mismo
+  giro, su DNG sigue siendo byte a byte el de `m531raw.py`.
+
+**Medido** (`tools/e2e_orientacion.py`, artefacto en `work/e2e_orientacion/`: `reporte.json` y hojas de
+contactos).
+
+| Conjunto | Aciertos | Seguras (equivocadas) | Dudosas | Antes: apaisado / como el JPG |
+|---|---|---|---|---|
+| Uso real, 63 fotos (el clasificador no las vio) | 60 de 60 con arriba | 51 (0) | 12, entre ellas las 3 sin arriba | 18 / 35 de 60 |
+| — personas | 42 de 42 | 41 (0) | 1 (2066, cara cortada por el borde) | |
+| — objetos, con y sin texto | 10 de 10 | 6 (0) | 4 | |
+| — picados con arriba | 5 de 5 | 1 (0) | 4 | |
+| Pruebas de `dump/`, 68 fotos (escritorio en picado) | 54 de 55 con arriba | 41 (0) | 27 | 46 / 9 de 55 |
+| Fábrica, 728 fotos (validación cruzada, 8 bloques) | 683 (93,8 %) | 559 (1: 101_1477) | 169 | — |
+| — con caras | 398 de 399 | 386 (0) | | |
+| — sin caras | 281 de 317 | 172 (0) | | |
+| — acostadas o con la cabeza apoyada (8) | 4 de 8 | 0 | 8 | |
+| — selfies inclinadas ~45° (4) | 0 de 4 | 1 (1) | 3 | |
+
+Controles de la prueba, que fallan si la lógica está mal: con las posiciones corridas la decisión se corre
+igual (58 de 58) y deja de coincidir con la verdad; con las señales de otra foto acierta 28 de 58; con el
+clasificador a cero ninguna foto sin caras queda segura; sin el umbral de 0,9 aparecen 42 seguras
+equivocadas en fábrica (contra 1); 6 fotos giradas de verdad 90, 180 y 270° vuelven a verse derechas (18 de
+18). Verticales y apaisadas de fábrica aciertan igual (94,9 % y 93,5 %): el formato no decide.
+
+**Límites, medidos.**
+- La única segura equivocada es una selfie inclinada 45° (101_1477): dos giros igual de buenos.
+- Una persona acostada puede quedar con la cara derecha y la habitación de lado; en las 8 de fábrica
+  siempre quedó marcada como dudosa. La 2053 (acostada) salió bien.
+- De las 13 fotos de prueba sin arriba, 3 salieron como seguras: no hay giro malo para ellas, pero el
+  programa no sabe que no lo hay.
+- La única equivocada fuera de fábrica es 101_2037 (objeto, p = 0,47), dudosa.
+- Sin personas la duda es frecuente: en el uso real, 11 de las 20 fotos sin gente quedaron dudosas (todas
+  las que tenían arriba, bien giradas); en las pruebas sobre el escritorio, 27 de 68. Con personas, 1 de 43.
+
+**Inferido.**
+- Si una actualización de macOS retira la revisión 2 del vector de escena, el ayudante no lo entrega y la
+  decisión queda sólo con caras: lo demás, dudoso (probado con un vector de otra revisión y de otro
+  tamaño). Se arregla reentrenando: `tools/orientacion.py entrenar dump/sd_original/archivos/DCIM`.
+- El atasco es de hardware (el interruptor de inclinación): no se probó en la cámara; las fotos bastan
+  para lo que importa aquí.
+
+**ORI no entra al kit diario.** Con el sensor atascado, ORI (paso 8) sólo cambiaría qué clase de fotos
+sale acostada en la pantalla de la cámara, y su rama con el sensor sin lectura nunca corrió en la cámara.
+La orientación se resuelve al importar; el paso 8 queda como prueba opcional.
+
+**Simulacro del arreglo** sobre una copia de `m531_dng` en `work/` (815 fotos, 9 min 42 s; la carpeta real
+no se tocó): 211 por girar, 604 ya bien, 0 con error, 31 dudosas. De los 108 DNG, 54 cambian de giro. De
+los 707 JPG sin RAW, 157 cambian de etiqueta: 154 de fábrica vuelven a como los guardó la cámara y 3
+posteriores se deciden por el contenido. Los cuatro DNG solarizados (101_2022, 100_2062, 100_2085,
+100_2094) no se arreglan con esto: hay que reconvertirlos desde el RAW.
+
+**Pruebas.** `e2e_orientacion.py` 57 de 57; `e2e_raw.py` 18, `e2e_importar.py` 25, `e2e_conversor.py` 59,
+`e2e_web.py` 76 de 76 (DNG byte a byte), `e2e_scripts.py` 62, `e2e_fw.py` y `e2e_nand.py` bien. En tres hubo que tocar la prueba: `e2e_raw` y `e2e_importar` piden ahora
+`--rotar no` (comparan zonas en el cuadro del sensor), `e2e_importar` cuenta el `orientacion.json` nuevo, y
+el caso `m4l_parche_no_creible` de la web era la 2022 mal leída: ahora es una escena verde armada.
+`e2e_auto_vault.py` no pudo comprobarse hoy bajo launchd: el proceso del agente de prueba quedó detenido en
+`open()` antes de arrancar Python, con una ventana de permisos del sistema en pantalla sin contestar;
+`auto_vault.py` corrido directamente sí pasa (sección G de `e2e_orientacion.py`).
+
+## 2026-12-08 — M4S en la cámara: prueba corta y una noche de uso real, sin un JPG dañado
+
+SD PROGRADE con el kit `m4_diario_s` (M4L, M4Q, M4W, M4S, EET, EETV). Datos en el vault
+(`PhotoVault/PROGRADE_SD-6de3f5d1`). Sólo archivos: el usuario todavía no contó qué vio en pantalla
+durante la espera.
+
+- **Logs, dos arranques** (reloj de la cámara 08-11 18:20 y 09-11 02:36): `M4S.LOG` = `4`, `34856960`,
+  `63057920`, `0`, `0`, `7050240`, lo esperado; los demás `.LOG` iguales a los del kit diario.
+- **Prueba corta, 2098–2102:** 5 JPG enteros, 5 RAW de 21.150.720 B.
+- **Uso real, 2103–2123** (21 fotos en una terraza de noche, casi todas con flash): 21 JPG enteros, 21
+  RAW de 21.150.720 B, ningún RAW de 14,1 MB y ninguna foto sin JPG.
+- Disparos a 7 s del anterior: 2104→2105 y 2114→2115. Con el kit diario, en la SD del 2026-12-07, los
+  dos pares a 6–7 s (2076/2077 y 2081/2082) dañaron JPG. Aquí, 2105 cierra su JPG 9 s después del
+  disparo y 2115 a los 12 s (lo normal son 6–8 s): coincide con la cámara esperando a soltar la
+  ranura antes de procesar el siguiente. Que el disparador no respondiera durante esa espera no se
+  puede ver en los archivos.
+- Recuento: kit diario 4 JPG dañados de 58 (7 %); con M4S 0 de 26, con 2 disparos que antes dañaban.
+  Es poco para dar una tasa, pero las dos situaciones que fallaban salieron bien.
+
+Siguen fuera, como dice la revisión: panorama (apaga M4S hasta reiniciar), exposición prolongada, ráfaga.
+El disparo durante "Run…" no lo cubre M4S; en estas 26 no hubo ninguno.
+
+## 2026-12-08 — Orientación aplicada a `m531_dng` y primera tanda real con `--rotar auto`
+
+- `orientacion.py arreglar /Volumes/Datos/personal/Fotos/m531_dng --aplicar`: 836 fotos, 211 giradas,
+  625 ya bien, 0 errores, 31 dudosas. Informe con la etiqueta anterior de cada archivo (para deshacer):
+  `work/orientacion_aplicada/informe_2026-12-08.json` (fuera del repo, `work/` está ignorado).
+- Las 31 dudosas, revisadas a ojo: 28 bien. Mal, y giradas a mano con `m531raw.py rotar` (quedan con
+  `manual` en `orientacion.json` y el arreglo ya no las toca): `2026-11-13/101_2037` (texto UTEC al revés;
+  `izq`) y dos JPG de fábrica, `101_1885` y `101_1477`. A estas dos el arreglo las devolvió a "como la
+  guardó la cámara" (etiqueta 1) aunque el contenido decía otra cosa, y `CORRECCIONES` de
+  `orientacion.py` ya lista `101_1885` como mal guardada: en los JPG sin RAW de fábrica, la confianza en
+  el sensor pesa más que la lista de correcciones. Volvieron a la etiqueta 6 (`rotar no` en un JPG).
+- El agente convirtió la SD de M4S (2103–2123) con el código nuevo: 21 de 21 DNG derechos (13 apaisados,
+  8 verticales), aunque 8 de los JPG de la cámara venían acostados. Tiempo: ~30 s por foto bajo
+  launchd (antes ~12 s); son las vistas de Vision.
+- `e2e_auto_vault.py` sigue con 3 fallas, y no es el código: bajo launchd, el Python que arranca el portero
+  de la prueba (una copia en una carpeta temporal) se queda en `open()` de `.venv/pyvenv.cfg` en
+  `/Volumes/Datos` (`sample`: `getpath_readlines` → `__open_nocancel`). Es la consulta de privacidad de
+  macOS para un binario nuevo en cada corrida; con 300 s de espera falla igual. El agente real, con
+  permiso, corre bien.

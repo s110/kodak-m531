@@ -29,8 +29,8 @@
       </label>
       <label>Giro
         <span class="seg" data-opc="rotar">
-          <button type="button" data-v="no" aria-pressed="true" title="Apaisada, como el sensor">Apaisada</button>
-          <button type="button" data-v="camara" aria-pressed="false" title="Igual que el JPG de la cámara">Como el JPG</button>
+          <button type="button" data-v="no" aria-pressed="true" title="Apaisada, como el sensor. La página no decide la orientación de cada foto: gírala con los botones de su tarjeta">Apaisada</button>
+          <button type="button" data-v="camara" aria-pressed="false" title="Vertical, como guarda la cámara el JPG (lo gira siempre igual, se sostenga como se sostenga)">Como el JPG</button>
         </span>
       </label>
     </div>
@@ -54,6 +54,7 @@
   </div>
   <div id="rejilla"></div>
   <p id="camaras" class="nota"></p>
+  <p id="nota-giro" class="nota">Orientación: la cámara no sabe cómo se sostuvo (su sensor contesta siempre lo mismo) y esta página no mira el contenido de las fotos, así que no decide: todas salen según el ajuste «Giro» y cada una se gira con los botones de su tarjeta (cambia la etiqueta del DNG y del JPG, no los píxeles). La versión de escritorio (<code>./importar</code>, <code>./conversor</code>) sí la decide, con Vision de macOS.</p>
   <noscript><p class="nota">Esta página necesita JavaScript: la conversión corre en tu navegador.</p></noscript>
 </main>
 <div id="visor" role="dialog" aria-modal="true" aria-label="Foto ampliada"><canvas></canvas><img alt="" hidden><div class="pie-visor"></div></div>

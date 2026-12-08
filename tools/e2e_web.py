@@ -202,8 +202,18 @@ def preparar_casos(tmp):
          camino=dict(balance='awb_camara', jpg=True))
     caso('m4l_quemado_usa_awb', {'101O2030.RAW': d13('101O2030.RAW'), '101_2030.JPG': d13('101_2030.JPG')},
          camino=dict(balance='awb_camara', modo4='lineal12'))
-    caso('m4l_parche_no_creible', {'101O2022.RAW': d13('101O2022.RAW'), '101_2022.JPG': d13('101_2022.JPG')}, rotar='camara',
-         camino=dict(balance='fijo_modo4'))
+    # Hasta el 2026-12-07 este caso era la 2022 tal cual: su "parche no creíble" venía de leer mal el orden de
+    # sus 12 bits (NOTAS.md). Con el orden fijo ya ninguna foto real cae ahí, así que se arma la escena: la 2022
+    # con R y B hundidos (lo más claro es verde), reempaquetada como la escribe la cámara.
+    def escena_verde(dst):
+        px = (np.unpackbits(np.fromfile(d13('101O2022.RAW'), np.uint8), bitorder='little').reshape(-1, 12)
+              .dot(1 << np.arange(12)).reshape(3264, 4320).astype(np.float64))
+        px[1::2, 0::2] *= 0.15                             # R en GBRG
+        px[0::2, 1::2] *= 0.15                             # B en GBRG
+        v = np.round(px).astype(np.uint16).ravel()
+        np.packbits(((v[:, None] >> np.arange(12)) & 1).astype(np.uint8).ravel(), bitorder='little').tofile(dst)
+    caso('m4l_parche_no_creible', {'101O2022.RAW': escena_verde, '101_2022.JPG': d13('101_2022.JPG')}, rotar='camara',
+         camino=dict(balance='fijo_modo4', packing='p12_lsb'))
     caso('p8_balance_del_jpg', {'101O1988.RAW': os.path.join(r10, '101O1988.RAW'), '101_1988.JPG': os.path.join(r10, '101_1988.JPG')},
          rotar='camara', giros=['der', 'der', 'der'], camino=dict(balance='jpg', jpg=True, giro=2, decodificado=True))
     caso('p8_balance_del_jpg_2', {'101O1989.RAW': os.path.join(r10, '101O1989.RAW'), '101_1989.JPG': os.path.join(r10, '101_1989.JPG')},

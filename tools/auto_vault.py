@@ -7,7 +7,8 @@ agente de launchd (me.sebastian.m531-dng, ver tools/instalar_auto.sh) vigila ese
   1. Busca en <vault>/*/DCIM/*KM531/ los RAW de la M531 (101O####.RAW) que todavía no se vieron.
      sdvault escribe a .sdvault-tmp-* y renombra al final, así que un 101O####.RAW ya está completo.
   2. Convierte cada uno a DNG en <destino>/<fecha de hoy>/ con su JPG al lado (como ./importar y el
-     conversor), 3 a la vez. Si ese DNG ya existe (p. ej. lo hizo ./importar), no lo pisa.
+     conversor), 3 a la vez, cada foto orientada por su contenido (tools/orientacion.py; las dudosas
+     quedan en el registro, en orientacion.json de la carpeta y en el aviso). Si ese DNG ya existe (p. ej. lo hizo ./importar), no lo pisa.
   3. Avisa con una notificación de macOS y deja registro en ~/Library/Logs/m531_dng.log.
 
 El vault sólo se lee. "Visto" = ruta en el vault + tamaño + fecha, guardado en el estado; --base marca
@@ -30,6 +31,7 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 from conversor_ui import convertir_uno  # noqa: E402
+import orientacion  # noqa: E402
 
 RE_RAW = re.compile(r'(\d{3})O(\d{4})\.RAW', re.I)
 RE_CARPETA = re.compile(r'\d{3}KM531', re.I)
@@ -104,7 +106,7 @@ def main(argv=None):
 
     salida = os.path.join(a.destino, datetime.date.today().isoformat())
     os.makedirs(salida, exist_ok=True)
-    trabajos, errores, hechos, saltados = {}, [], [], 0
+    trabajos, errores, hechos, saltados, dudosas = {}, [], [], 0, []
     t0 = time.time()
     with cf.ProcessPoolExecutor(3, mp_context=multiprocessing.get_context('spawn')) as ex:
         for k, p in nuevos:
@@ -117,7 +119,7 @@ def main(argv=None):
                 continue
             campos = [p] + [os.path.join(d, n) for n in os.listdir(d) if n.upper() == f'{pre}B{num}.RAW']
             jpg = next((os.path.join(d, n) for n in os.listdir(d) if n.upper() == f'{pre}_{num}.JPG'), None)
-            trabajos[ex.submit(convertir_uno, campos, dng, jpg, dng[:-4] + '.JPG', a.balance, 'no')] = (k, p, dng)
+            trabajos[ex.submit(convertir_uno, campos, dng, jpg, dng[:-4] + '.JPG', a.balance, 'auto')] = (k, p, dng)
         for fut in cf.as_completed(trabajos):
             k, p, dng = trabajos[fut]
             try:
@@ -127,8 +129,11 @@ def main(argv=None):
             if r['ok']:
                 hechos.append(os.path.basename(dng))
                 vistos.add(k)
+                if r.get('duda'):
+                    dudosas.append(os.path.basename(dng)[4:8])
                 registrar(f'{os.path.basename(p)} → {dng} ({r["formato"]}, balance {r["balance"]}, '
-                          f'{"con" if r["jpg"] else "sin"} JPG)')
+                          f'{"con" if r["jpg"] else "sin"} JPG, {orientacion.NOMBRE_GIRO[r["giro"]]}'
+                          + (f', ORIENTACIÓN DUDOSA: {r["motivo"]}' if r.get('duda') else '') + ')')
             else:
                 errores.append(f'{os.path.basename(p)}: {r["error"]}')
                 registrar(f'ERROR {os.path.basename(p)}: {r["error"]}')
@@ -136,9 +141,10 @@ def main(argv=None):
             guardar()
     guardar()
     registrar(f'{len(hechos)} DNG nuevos en {salida} ({time.time() - t0:.1f} s), {saltados} ya existían, '
-              f'{len(errores)} con error')
+              f'{len(errores)} con error' + (f'; orientación dudosa: {", ".join(sorted(dudosas))}' if dudosas else ''))
     if not a.sin_aviso and (hechos or errores):
         avisar(f'{len(hechos)} DNG nuevos en m531_dng/{os.path.basename(salida)}'
+               + (f' · {len(dudosas)} con la orientación en duda' if dudosas else '')
                + (f' · {len(errores)} con error (ver ~/Library/Logs/m531_dng.log)' if errores else ''))
     return 1 if errores else 0
 

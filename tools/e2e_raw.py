@@ -91,7 +91,8 @@ def partir(m, layout):
 
 
 def _cli_dng(raw, dng):
-    p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', raw, '-o', dng],
+    # --rotar no: las zonas que se comparan están en el cuadro del sensor; la orientación, en e2e_orientacion.py
+    p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', '--rotar', 'no', raw, '-o', dng],
                        capture_output=True, text=True)
     if p.returncode:
         raise RuntimeError(p.stderr[-300:])
@@ -371,7 +372,7 @@ def main():
                 open(r, 'wb').write(empaquetar(p, packing, bits))
                 rutas.append(r)
             dng = os.path.join(SALIDA, f'{base}.dng')
-            proc = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', *rutas, '-o', dng],
+            proc = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', '--rotar', 'no', *rutas, '-o', dng],
                                   capture_output=True, text=True)
             for r in rutas:
                 os.remove(r)  # ~25 MB cada uno

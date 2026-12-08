@@ -68,6 +68,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 .ic { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border-radius: 7px; }
 .ic svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .etq { position: absolute; top: 8px; left: 8px; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
+.etq.duda { left: auto; right: 8px; background: #c77700; }
 details { margin-top: 18px; color: var(--muted); font-size: 12.5px; }
 details pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
               white-space: pre-wrap; max-height: 260px; overflow: auto; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--text); }
@@ -98,7 +99,8 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
       </label>
       <label>Giro
         <span class="seg" data-opc="rotar">
-          <button data-v="no" aria-pressed="true" title="Apaisada, como el sensor">Apaisada</button>
+          <button data-v="auto" aria-pressed="true" title="Cada foto según su contenido (caras y escena); las dudosas quedan señaladas">Auto</button>
+          <button data-v="no" aria-pressed="false" title="Apaisada, como el sensor">Apaisada</button>
           <button data-v="camara" aria-pressed="false" title="Igual que el JPG de la cámara">Como el JPG</button>
         </span>
       </label>
@@ -124,7 +126,9 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
 <script>
 const TOKEN = '__TOKEN__';
 const RE = /^(\d{3})([Ob_])(\d{4})\.(RAW|JPG)$/i;
-const opc = { balance: 'auto', rotar: 'no' };
+const opc = { balance: 'auto', rotar: 'auto' };
+// el giro recordado de antes de que existiera "Auto" no cuenta: clave nueva
+const CLAVE = k => 'm531_' + k + (k === 'rotar' ? '_v2' : '');
 const $ = s => document.querySelector(s);
 const fichas = new Map();          // clave (número) → {el, datos}
 let pendientes = 0, hechos = 0, fallos = 0;
@@ -149,10 +153,10 @@ document.querySelectorAll('.seg').forEach(s => s.addEventListener('click', e => 
   const b = e.target.closest('button'); if (!b) return;
   opc[s.dataset.opc] = b.dataset.v;
   s.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
-  try { localStorage.setItem('m531_' + s.dataset.opc, b.dataset.v); } catch (_) {}
+  try { localStorage.setItem(CLAVE(s.dataset.opc), b.dataset.v); } catch (_) {}
 }));
 for (const k of ['balance', 'rotar']) {
-  let v = null; try { v = localStorage.getItem('m531_' + k); } catch (_) {}
+  let v = null; try { v = localStorage.getItem(CLAVE(k)); } catch (_) {}
   const b = v && document.querySelector(`.seg[data-opc="${k}"] button[data-v="${v}"]`); if (b) b.click();
 }
 
@@ -203,7 +207,13 @@ function mostrar(clave, d) {
   const m = f.el.querySelector('.marco');
   const img = new Image(); img.alt = d.nombre; img.src = vistaURL(f.datos);
   img.onerror = () => { m.innerHTML = '<span class="etq">sin vista previa</span>'; };
-  img.onload = () => { m.replaceChildren(img); const e = document.createElement('span'); e.className = 'etq'; e.textContent = 'DNG'; m.append(e); };
+  img.onload = () => {
+    m.replaceChildren(img); const e = document.createElement('span'); e.className = 'etq'; e.textContent = 'DNG'; m.append(e);
+    if (f.datos.duda) {             // la orientación no quedó clara: se avisa, con los botones de girar al lado
+      const q = document.createElement('span'); q.className = 'etq duda'; q.textContent = '¿orientación?';
+      q.title = 'No quedó clara (' + (f.datos.motivo || 'sin señales') + '). Si está mal, gírala; si está bien, no hace falta nada.'; m.append(q);
+    }
+  };
   f.el.querySelector('.n').textContent = d.nombre;
   const dd = f.datos;
   f.el.querySelector('.t > div:last-child').className = 'm';

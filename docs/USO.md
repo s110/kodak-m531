@@ -10,7 +10,7 @@ Todo queda en RAM: apagando la cámara vuelve a fábrica.
 | Para qué | `BatchScripts.txt` | Qué sale |
 |---|---|---|
 | **Uso normal con RAW** | kit diario `sd_kit/m4_diario`: `M4L`, `M4Q`, `M4W`, `EET`, `EETV` | RAW lineal de 12 bits (21,2 MB), JPG correcto y sin realce, revisión correcta |
-| Lo mismo, con espera forzada entre fotos (**por probar**) | `sd_kit/m4_diario_s`: el kit diario más `M4S` | Igual; la cámara debería rechazar el disparador hasta terminar el procesado de la foto anterior |
+| Lo mismo, con espera forzada entre fotos (probado 2026-12-08: 0 JPG dañados de 26) | `sd_kit/m4_diario_s`: el kit diario más `M4S` | Igual; la cámara espera a terminar el procesado de la foto anterior antes de aceptar la siguiente. Sin panorama, exposición prolongada ni ráfaga |
 | RAW con el JPG y el balance automático de fábrica | `P8` (lista `P8`, o `P8` + `EE0` de `sd_kit/fase3`) | RAW de 8 bits con curva (14,1 MB), JPG y revisión de fábrica |
 | Sólo JPG | SD sin `Batch/`, o cámara sin SD de scripts | JPG de fábrica |
 
@@ -42,8 +42,9 @@ balance automático; con `M4L` sin flash no lo calcula y el JPG sale cálido sal
 - **Interior con luz cálida: preset Tungsteno** en el menú de balance de blancos. Con M4L y sin flash el
   automático queda en un valor fijo. El preset arregla el JPG; el DNG se balancea solo con la escena.
 - Con flash la cámara sí calcula su balance, en cualquier kit.
-- Cámara nivelada. Apuntando hacia abajo, el sensor de orientación gira el JPG aunque la cámara esté
-  horizontal.
+- Sostén la cámara como quieras, horizontal o vertical: la orientación se decide al importar, por el
+  contenido de cada foto (§3, "Orientación"). En la pantalla de la cámara y en el JPG de la tarjeta todo
+  sale girado igual, porque su sensor de orientación contesta siempre lo mismo.
 - Si una zona importante sale quemada en la revisión, baja la exposición (−0,3 a −1 EV) y repite: el RAW
   guarda entre 0,2 y 1 EV por encima del blanco del JPG, y nada por encima de su propio tope.
 
@@ -53,7 +54,8 @@ balance automático; con `M4L` sin flash no lo calcula y el JPG sale cálido sal
 
 Al meter la SD, sdvault la respalda en `/Volumes/Datos/PhotoVault`. Cuando termina, el agente
 `me.sebastian.m531-dng` convierte los RAW nuevos de la M531 a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha de hoy>/`
-(con su JPG al lado) y avisa con una notificación «N DNG nuevos». Sin fotos nuevas no hace nada.
+(con su JPG al lado, los dos ya derechos) y avisa con una notificación «N DNG nuevos», que dice además
+cuántas quedaron con la orientación en duda. Sin fotos nuevas no hace nada.
 
 - Sólo mira carpetas `DCIM/1xxKM531` del vault; otras cámaras no las toca. El vault sólo se lee.
 - No queda nada en memoria: launchd lo despierta cuando sdvault termina. Primero corre un portero en Rust
@@ -73,8 +75,10 @@ navegador:
   **Expulsar** saca la SD cuando termina.
 - **Arrastrar RAW** (con sus JPG al lado, o una carpeta entera, p. ej. desde el photovault): convierte cada
   `101O####.RAW` a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha de hoy>/`. Si vuelves a soltar una foto, se reconvierte.
-- **Balance**: *Auto* (por foto, desde el RAW) o *Cámara* (preset o flash). **Giro**: *Apaisada* o *Como el JPG*.
-  Se recuerdan entre sesiones.
+- **Balance**: *Auto* (por foto, desde el RAW) o *Cámara* (preset o flash). **Giro**: *Auto* (cada foto según su
+  contenido; por omisión), *Apaisada* o *Como el JPG*. Se recuerdan entre sesiones.
+- Una foto con la etiqueta naranja **¿orientación?** es una que no quedó clara (también las que convirtió el
+  agente o `./importar`): sale con el giro más probable; si está mal, gírala, y si está bien no hay que hacer nada.
 - En cada foto: ↺ ↻ giran DNG y JPG (sólo cambia la etiqueta, sin recomprimir); el tercer botón la abre en
   Vista Previa; clic en la foto la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
 - **Abrir carpeta** / **Abrir en darktable**: la carpeta del día.
@@ -90,8 +94,11 @@ política CSP) y funciona sin red una vez cargada.
 
 - Suelta los RAW con sus JPG, o **Elegir carpeta** con la carpeta `DCIM` de la tarjeta: empareja cada
   `101O####.RAW` con su `101_####.JPG` (y con `101B####.RAW` si lo hay) e ignora lo demás.
-- Mismas opciones que la ventana: **Balance** *Auto* / *Cámara*, **Giro** *Apaisada* / *Como el JPG*; ↺ ↻ giran
+- **Balance** *Auto* / *Cámara*, **Giro** *Apaisada* / *Como el JPG*; ↺ ↻ giran
   DNG y JPG cambiando sólo la etiqueta; clic amplía y la barra espaciadora alterna DNG / JPG.
+- **La página no decide la orientación.** La versión de escritorio la saca del contenido con Vision de macOS,
+  que un navegador no tiene; aquí todas las fotos salen según el ajuste *Giro* y cada una se endereza con ↺ ↻
+  (la página lo dice al pie). Es la única diferencia con el escritorio: con el mismo giro, el DNG es el mismo.
 - La vista previa del DNG es un revelado rápido de la propia página (media resolución, sin curva de tono):
   sirve para ver encuadre, balance y giro, no para juzgar el revelado final.
 - Salida: el botón de cada foto baja su DNG (y su JPG); **Descargar todo (.zip)**; en Chrome y Edge,
@@ -137,16 +144,45 @@ Opciones útiles:
 
 | Opción | Para qué |
 |---|---|
-| `--verticales 2031,2034-2036` | esas fotos se tomaron con la cámara en vertical: DNG y JPG salen de pie |
-| `--rotar camara` | usar en todas el giro que la cámara dio al JPG |
+| `--rotar no` | no decidir la orientación: todo apaisado, como el sensor (`izq`, `der`, `180`: todo con ese giro) |
+| `--verticales 2031,2034-2036` | fuerza esas fotos de pie (giro `izq`), diga lo que diga el contenido |
 | `--balance camara` | usar el preset o el balance de flash de la cámara en vez del de la escena |
 | `--abrir` | abrir la carpeta en darktable al terminar |
 | `--origen CARPETA` | importar desde otra carpeta (una copia de la SD, por ejemplo) |
 
-Por omisión todo sale **apaisado, como el sensor**. La cámara gira el JPG según su sensor de orientación
-y en las tomas de prueba lo giró casi siempre, con la cámara horizontal o vertical, así que su giro no
-sirve de guía. El RAW siempre es apaisado; el importador deja el JPG de la carpeta de DNG igual que el DNG
-cambiando sólo su etiqueta de orientación (la copia de `dump/` queda intacta).
+### Orientación
+
+Cada foto sale derecha sola, en el DNG y en el JPG de al lado, en los tres caminos de escritorio (agente,
+ventana, `./importar`). Sólo cambia la etiqueta de orientación de cada archivo (dos bytes): los píxeles no se
+tocan y la copia de `dump/` queda como salió de la cámara.
+
+- **Por qué no vale el giro de la cámara.** Su sensor de orientación contesta siempre lo mismo: los 60 JPG
+  sanos de la SD de uso diario son el RAW girado a la izquierda, con la cámara horizontal, vertical o
+  vertical al revés. El JPG no dice cómo se sostuvo.
+- **Cómo se decide** (`tools/orientacion.py`, todo en el Mac, nada sale de la máquina): Vision de macOS mira
+  una vista del RAW y el JPG, y de ahí salen dos lecturas, las **caras** (dirección boca → ojos) y la
+  **escena** (un clasificador entrenado con las 728 fotos de fábrica de esta cámara, de cuando el sensor
+  funcionaba). Si la escena es clara y ninguna cara la contradice, o si cara y escena coinciden, la foto queda
+  como *segura*.
+- **Las dudosas no se callan.** Lo que no queda claro (picados sobre una mesa, flores desde arriba, alguien
+  acostado) sale con el giro más probable y marcado: `./importar` las lista al final («Orientación en duda»),
+  el aviso del agente las cuenta, la ventana les pone **¿orientación?** y la carpeta guarda la lista en
+  `orientacion.json`. Medido con la SD de uso real: ver `NOTAS.md`, 2026-12-07.
+- **Qué puede salir mal sin aviso**: una persona acostada o con la cabeza apoyada puede salir con la cara
+  derecha y la habitación de lado (en las fotos de fábrica, 1 de cada 500 seguras).
+- Un JPG sin RAW de antes de julio de 2024 (sensor sano) queda como lo guardó la cámara.
+
+**Arreglar las carpetas ya convertidas** (todo lo anterior a este cambio salió apaisado, y los JPG verticales
+de fábrica quedaron acostados):
+
+```sh
+.venv/bin/python tools/orientacion.py arreglar /Volumes/Datos/personal/Fotos/m531_dng              # simulacro: sólo lista
+.venv/bin/python tools/orientacion.py arreglar /Volumes/Datos/personal/Fotos/m531_dng --aplicar    # escribe las etiquetas
+```
+
+Sin `--aplicar` no escribe nada. Con `--aplicar` cambia dos bytes por archivo y deja las fechas como estaban.
+No toca un DNG que ya estuviera girado (alguien lo giró a mano) salvo con `--todas`. Se puede repetir.
+`orientacion.py mirar ARCHIVO…` dice qué decide para una foto y por qué.
 
 Girar después, sin reconvertir (cambia dos bytes del archivo):
 
@@ -181,7 +217,7 @@ JPG de la cámara.
 |---|---|
 | `No encuentro la SD` | La tarjeta no está montada o tiene otro nombre: `./importar --origen "/Volumes/<nombre>/DCIM/101KM531"` |
 | Un blanco sale con dominante | Cuentagotas de darktable sobre el blanco. Si la escena no tiene nada claro y neutro y elegiste un preset: `--balance camara` |
-| Foto vertical sale acostada | `m531raw.py rotar --rotar izq …` (o `der`), o `--verticales` al importar |
+| Una foto sale acostada o cabeza abajo | Gírala con ↺ ↻ en la ventana, o `m531raw.py rotar --rotar izq …` (`der`, `180`, `no`). Si son muchas de una carpeta vieja: `orientacion.py arreglar` (§3) |
 | Altas luces rosadas | No deberían salir (tope del RAW en 3950). Si salen, baja el punto blanco en el módulo de punto negro/blanco raw de darktable |
 | `no se pudo convertir` en el resumen | RAW truncado (cámara apagada o colgada al guardar). La copia queda en `dump/<fecha>/`; las demás fotos se convierten igual |
 | RAW sin JPG | Normal en modo 3 o si la cámara se colgó o se apagó mientras procesaba (por ejemplo, por disparar encima de la foto anterior): el DNG se hace igual, con el balance de la escena |

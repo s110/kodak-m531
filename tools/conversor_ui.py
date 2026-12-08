@@ -40,6 +40,7 @@ RAIZ = os.path.dirname(AQUI)
 sys.path.insert(0, AQUI)
 import m531raw  # noqa: E402
 import importar_sd  # noqa: E402
+import orientacion  # noqa: E402
 
 ESTADO = os.path.expanduser('~/Library/Caches/m531_conversor.json')
 RE_ARCHIVO = re.compile(r'(\d{3})([Ob_])(\d{4})\.(RAW|JPG)', re.I)
@@ -70,8 +71,13 @@ def convertir_uno(campos, dng, jpg, jpg_destino, balance, rotar):
             con_jpg = True
         except Exception:
             pass
+    # La decisión de orientación queda anotada en la carpeta (orientacion.json): de ahí sale la marca de
+    # "dudosa" de la tarjeta, también para lo que convirtió el agente o ./importar.
+    auto = info.get('orientacion_auto')
+    orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: auto or dict(
+        giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {rotar}')})
     return dict(ok=True, formato=importar_sd.descripcion(info), balance=info['balance'], giro=info['giro'],
-                jpg=con_jpg)
+                jpg=con_jpg, duda=bool(auto) and not auto['segura'], motivo=auto['motivo'] if auto else '')
 
 
 def leer_giro(ruta):
@@ -113,8 +119,10 @@ class Conversor:
 
     def ficha(self, dng, extra=None):
         rel = os.path.relpath(dng, self.destino)
+        nota = orientacion.leer_registro(os.path.dirname(dng)).get(os.path.basename(dng)[:-4]) or {}
         d = dict(dng=rel, nombre=os.path.basename(dng), v=int(os.path.getmtime(dng)), giro=leer_giro(dng),
-                 jpg=os.path.exists(dng[:-4] + '.JPG'))
+                 jpg=os.path.exists(dng[:-4] + '.JPG'),
+                 duda=bool(nota) and not nota.get('segura') and not nota.get('manual'), motivo=nota.get('motivo', ''))
         d.update(extra or {})
         return d
 
@@ -160,6 +168,9 @@ class Conversor:
         jpg = dng[:-4] + '.JPG'
         if os.path.exists(jpg):
             m531raw.orientar(jpg, g)
+        # girada a mano: deja de estar en duda y `orientacion.py arreglar` no la vuelve a tocar
+        orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: dict(
+            giro=g, segura=True, manual=True, motivo='girada a mano')})
         os.utime(dng)                                   # cambia la versión de la vista previa
         return dict(ok=True, **self.ficha(dng))
 
@@ -330,7 +341,7 @@ def manejador(c: Conversor, puerto_ref):
                 else:
                     j = json.loads(datos or b'{}')
                     bal = j.get('balance', 'auto') if j.get('balance') in ('auto', 'camara') else 'auto'
-                    rot = j.get('rotar', 'no') if j.get('rotar') in ('no', 'camara') else 'no'
+                    rot = j.get('rotar', 'auto') if j.get('rotar') in ('auto', 'no', 'camara') else 'auto'
                     r = {'/api/convertir': lambda: c.convertir(j.get('nombre'), bal, rot),
                          '/api/girar': lambda: c.girar(j.get('dng', ''), j.get('sentido')),
                          '/api/abrir': lambda: c.abrir(j.get('que'), j.get('dng')),

@@ -514,7 +514,8 @@ export function orientar_jpg(jpg: Uint8Array, giro: Giro): boolean {
 const PERFILES: Readonly<Record<number, PerfilTamano>> = {
   28_200_960: { packing: 'u16_le', ancho: 4320 },
   14_100_480: { packing: 'u8', ancho: 4320, decodificar: true },
-  21_150_720: { bits: 12, ancho: 4320, blanco: 1023, negro: 0, balance_jpg: false, neutro: 'modo4', decodificar10: true },
+  // orden fijo: detectarlo foto a foto falló en 4 de 106 (colores solarizados); igual que m531raw.py
+  21_150_720: { packing: 'p12_lsb', ancho: 4320, blanco: 1023, negro: 0, balance_jpg: false, neutro: 'modo4', decodificar10: true },
   17_625_600: { bits: 10, ancho: 4320 },
 };
 export const TAMANOS_PERFIL = Object.keys(PERFILES).map(Number);

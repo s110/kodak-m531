@@ -19,11 +19,12 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
   o la página `web/` (Reveal) desde cualquier computadora. Guía: [`docs/USO.md`](docs/USO.md).
 - **Prueba de estrés (2026-11-13)**: 16 RAW intactos; disparar antes de que termine el procesado de la
   foto anterior daña el JPG de esa foto (3 de 3 casos) y puede colgar la cámara. Regla: 15 s entre
-  disparos. Variante por probar con espera forzada: `sd_kit/m4_diario_s` (añade `M4S`, una sola ranura
-  de RAW; sólo RAM).
+  disparos. Con espera forzada: `sd_kit/m4_diario_s` (añade `M4S`, una sola ranura de RAW; sólo RAM),
+  probado el 2026-12-08: 0 JPG dañados de 26, con disparos a 7 s que con el kit diario dañaban.
 - **Conversor RAW → DNG** (`tools/m531raw.py`): formato por tamaño, curva de descompresión del firmware,
   patrón GBRG, matriz ajustada; balance desde el JPG (modo 0) o por foto desde el propio RAW (lo claro y
-  menos cálido de la escena, con reserva a las ganancias de la cámara); DNG apaisado por omisión, `--rotar`.
+  menos cálido de la escena, con reserva a las ganancias de la cámara); DNG con la orientación decidida por el contenido
+  de la foto (`tools/orientacion.py`: caras y escena con Vision de macOS; las dudosas quedan señaladas), `--rotar`.
 - **12 bits contra 8 con curva**: medido, el RAW de `P8` guarda la misma imagen que el de `M4L`
   (`tools/comparar_bits.py`, `NOTAS.md`).
 - **JPG sin realce (fase 3, por probar)**: `sd_kit/fase3/Batch` con P8 + EE0 (curva de realce del
@@ -52,6 +53,7 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
 | `tools/auto_vault.py` + `tools/instalar_auto.py` + `tools/portero/` | DNG automáticos tras cada respaldo de sdvault (agente launchd `me.sebastian.m531-dng`; un portero en Rust sólo arranca Python si hay RAW nuevos) |
 | `conversor` (`tools/conversor_ui.py`) | ventana en el navegador: arrastrar RAW → DNG, importar de la SD, girar, comparar con el JPG |
 | `web/` (Reveal) | el mismo conversor como página estática: corre entero en el navegador de cualquier computadora, sin servidor ni instalación. Fuente en TypeScript en `web/src/` (perfiles de cámara en `web/src/nucleo/camaras/`; hoy, la M531); `npm run build` deja en `web/public/` la carpeta que se publica. Máquinas de estado de la página: [`docs/ESTADOS_WEB.md`](docs/ESTADOS_WEB.md) |
+| `tools/orientacion.py` (+ `tools/vision/`) | orientación por el contenido: `mirar` una foto, `arreglar` carpetas ya convertidas (simulacro por omisión), `entrenar` el clasificador de escena; fallos previstos en `tools/ORIENTACION_FALLAS.md` |
 | `importar` (`tools/importar_sd.py`) | SD → copia verificada con SHA-256 + DNG y JPG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha>/` |
 | `tools/convertir_carpeta.py` | convierte una carpeta ya copiada |
 | `tools/check_scripts.py` | verificador estricto de scripts antes de copiarlos a la SD |
@@ -62,6 +64,6 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
 | `tools/ajustar_ccm.py` | ajusta y valida la matriz de color con pares RAW/JPG |
 | `tools/medir_balance.py` | error del balance por foto contra 23 fotos con verdad independiente |
 | `tools/comparar_bits.py` | P8 (8 bits con curva) contra M4L (12 bits): ruido, niveles, rango y recortes |
-| `tools/e2e_raw.py`, `tools/e2e_importar.py`, `tools/e2e_conversor.py`, `tools/e2e_web.py` (+ `tools/e2e_web_nodo.mjs`), `tools/e2e_auto_vault.py`, `tools/e2e_fw.py`, `tools/e2e_nand.py`, `tools/e2e_scripts.py` | pruebas de punta a punta |
+| `tools/e2e_raw.py`, `tools/e2e_orientacion.py`, `tools/e2e_importar.py`, `tools/e2e_conversor.py`, `tools/e2e_web.py` (+ `tools/e2e_web_nodo.mjs`), `tools/e2e_auto_vault.py`, `tools/e2e_fw.py`, `tools/e2e_nand.py`, `tools/e2e_scripts.py` | pruebas de punta a punta |
 
 Los volcados, binarios del fabricante, fotos y la RAM de la cámara no están en el repo (`.gitignore`).
