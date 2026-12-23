@@ -309,7 +309,7 @@ def awb_camara(ruta_raw):
 # ---------------------------------------------------------------- DNG
 _CFA = {'RGGB': (0, 1, 1, 2), 'BGGR': (2, 1, 1, 0), 'GRBG': (1, 0, 2, 1), 'GBRG': (1, 2, 0, 1)}
 # CCM de luz de día de la C713 (misma familia Altek): cámara balanceada → sRGB lineal. Es la de
-# --matriz c713; por omisión se usa CCM_M531, ajustada con fotos reales.
+# --matriz c713; por omisión se usa CCM_M531, ajustada con fotos reales; --matriz carta, la de la carta.
 _CCM_C713 = np.array([[150592, -88384, 3328], [-27776, 143360, -50048], [3008, -52352, 114880]]) / 65536
 _SRGB_A_XYZ = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750],
                         [0.0193339, 0.1191920, 0.9503041]])
@@ -325,6 +325,18 @@ _BRADFORD = np.array([[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0
 # Luz día 2021 = (451, 256, 417) y Tungsteno 2020 = (248, 263, 828). Normalizadas a máximo 1.
 NEUTRO_M531_D65 = (256 / 451, 1.0, 256 / 417)
 NEUTRO_M531_A = (1.0, 248 / 263, 248 / 828)
+# Calibración con la carta de 24 parches (tools/calibrar_carta.py, fotos dump/raw21, detalle y validación en
+# firmware/stock/carta_m531.json): ForwardMatrix (cámara balanceada → XYZ D50) ajustada por iluminante con
+# una lámpara LED a 2700 K (A) y a 6500 K (D65), y el neutro de la cámara medido en la fila de grises bajo
+# cada una (coincide con sus presets Tungsteno y Luz día). Va sólo con --matriz carta, no por omisión: la tabla
+# de la carta es un sRGB realzado (+14 % de croma frente a X-Rite) y la matriz ajustada a ella amplifica el
+# ruido (con luz A, ×2 en G y ×1,7 en B frente a CCM_M531); la toma de 4000 K resultó ser mezcla de los dos
+# canales del LED, así que no hay todavía una luz fuera del ajuste. Criterio para ponerla por omisión: que
+# gane, con el ruido acotado, en tomas de luz de día real y de bombilla incandescente que no entren en el ajuste.
+FM_CARTA_A = np.array([[0.741382, 0.314414, -0.091596], [-0.021711, 1.640449, -0.618738], [-0.131772, -0.812992, 1.769664]])
+FM_CARTA_D65 = np.array([[0.758062, 0.386549, -0.180411], [0.114855, 1.626816, -0.74167], [-0.078336, -0.324819, 1.228055]])
+NEUTRO_CARTA_A = (1.0, 0.939553, 0.310552)
+NEUTRO_CARTA_D65 = (0.578846, 1.0, 0.580783)
 
 
 def _adaptacion(origen, destino):
@@ -333,23 +345,30 @@ def _adaptacion(origen, destino):
 
 
 def matrices_dng(ccm=None):
-    """ColorMatrix1 (iluminante A), ColorMatrix2 (D65) y ForwardMatrix del DNG.
+    """ColorMatrix1 (iluminante A), ColorMatrix2 (D65), ForwardMatrix1 (A) y ForwardMatrix2 (D65) del DNG.
 
-    La CCM del conversor lleva cámara *ya balanceada* a sRGB lineal (filas que suman 1): es lo que hace
-    la cámara, balance en su propio espacio y después la matriz. El DNG pide otra cosa:
+    La norma pide dos cosas distintas:
       * ColorMatrix: XYZ bajo el iluminante de calibración → cámara *sin balancear*. Al blanco del
         iluminante le corresponde el neutro de la cámara bajo esa luz, no (1, 1, 1). De ahí el factor
         diag(neutro). Un motor que sigue la norma saca de esta matriz y de AsShotNeutral el blanco de
         la escena; con una matriz de cámara balanceada lo saca verdoso y revela la foto con ese error.
-      * ForwardMatrix: cámara balanceada → XYZ D50. Es la CCM tal cual, llevada a D50.
-    Con las dos ColorMatrix (A y D65) el motor que interpola por temperatura reproduce, en los dos
-    extremos, el mismo camino que la ForwardMatrix."""
+      * ForwardMatrix: cámara balanceada → XYZ D50. El motor interpola entre las dos según la temperatura
+        que le da el blanco de la escena.
+    ccm = una matriz 3×3 (cámara balanceada → sRGB lineal, filas que suman 1; None = la de la C713): una sola
+    ForwardMatrix para las dos luces y los neutros de los presets de la cámara.
+    ccm='carta': las ForwardMatrix de la carta y los neutros medidos con ella; cada ColorMatrix sale de su
+    ForwardMatrix, así los dos caminos del motor dan lo mismo en cada iluminante."""
+    if isinstance(ccm, str) and ccm == 'carta':
+        fm_a, fm_d65 = np.asarray(FM_CARTA_A), np.asarray(FM_CARTA_D65)
+        cm_a = np.diag(NEUTRO_CARTA_A) @ np.linalg.inv(fm_a) @ _adaptacion(_XYZ_A, _XYZ_D50)
+        cm_d65 = np.diag(NEUTRO_CARTA_D65) @ np.linalg.inv(fm_d65) @ _adaptacion(_XYZ_D65, _XYZ_D50)
+        return cm_a, cm_d65, fm_a, fm_d65
     bal_a_xyz65 = _SRGB_A_XYZ @ (_CCM_C713 if ccm is None else ccm)
     xyz65_a_bal = np.linalg.inv(bal_a_xyz65)
     cm_a = np.diag(NEUTRO_M531_A) @ xyz65_a_bal @ _adaptacion(_XYZ_A, _XYZ_D65)
     cm_d65 = np.diag(NEUTRO_M531_D65) @ xyz65_a_bal
     fm = _adaptacion(_XYZ_D65, _XYZ_D50) @ bal_a_xyz65
-    return cm_a, cm_d65, fm
+    return cm_a, cm_d65, fm, fm
 
 
 def neutro_desde_jpg(ruta_raw, img, cfa):
@@ -488,7 +507,7 @@ def escribir_dng(ruta, img: np.ndarray, cfa: str, negro: int, blanco: int, recor
     def rac(x, d=10000):
         return (int(round(x * d)), d)
     cx, cy, cw, ch = recorte or (0, 0, w, h)
-    cm_a, cm_d65, fm = matrices_dng(ccm)
+    cm_a, cm_d65, fm_a, fm_d65 = matrices_dng(ccm)
     neutro = np.asarray(neutro, dtype=np.float64) / max(neutro)   # AsShotNeutral: máximo 1
     tag(254, 4, [0]); tag(256, 4, [w]); tag(257, 4, [h]); tag(258, 3, [16]); tag(259, 3, [1])
     tag(262, 3, [32803]); tag(271, 2, 'Kodak'); tag(272, 2, 'EasyShare M531')
@@ -502,7 +521,7 @@ def escribir_dng(ruta, img: np.ndarray, cfa: str, negro: int, blanco: int, recor
     tag(50721, 10, [rac(v) for v in cm_a.flatten()]); tag(50722, 10, [rac(v) for v in cm_d65.flatten()])
     tag(50728, 5, [rac(v, 1000000) for v in neutro])
     tag(50778, 3, [17]); tag(50779, 3, [21])                 # CalibrationIlluminant1 = A, 2 = D65
-    tag(50964, 10, [rac(v) for v in fm.flatten()]); tag(50965, 10, [rac(v) for v in fm.flatten()])
+    tag(50964, 10, [rac(v) for v in fm_a.flatten()]); tag(50965, 10, [rac(v) for v in fm_d65.flatten()])
     entradas.sort(key=lambda e: e[0])
     n = len(entradas)
     ifd_off = 8
@@ -564,7 +583,7 @@ BLANCO_M4_LINEAL = 3950
 # modo 0 (1970, 1971, 1978–1980) por tools/ajustar_ccm.py (Huber, curva de tono por foto); dejando una
 # escena fuera da ΔE2000 medio 2,92 contra 3,32 de la anterior (1970/1971) y 3,35 de la C713; detalle en
 # firmware/stock/ccm_ajustada_v2.json. Reproduce el color del JPG de la cámara (incluye su saturación),
-# no una carta de color: sigue pendiente refinarla con una carta.
+# no una carta de color. La calibración con la carta (FM_CARTA_*, --matriz carta) no la reemplazó: ver allí.
 # Balance fijo para modos cuyo JPG no sirve de referencia: media de los ajustes RAW↔JPG de 1970 y 1971
 # (interior, luz cálida). Provisional.
 NEUTRO_M531 = (0.7056, 1.0, 0.5292)
@@ -583,6 +602,8 @@ LOCUS_A, LOCUS_B = -0.9243, -0.8826
 LOCUS_TOL = 0.20                    # distancia máxima en ln(nB) a la recta
 LOCUS_LN_R = (-0.74, 0.33)          # rango de ln(nR) visto en la cámara (−0,64…0,23) con 0,1 de margen
 CCM_M531 = np.array([[1.73412, -0.7057, -0.02842], [-0.27821, 1.68179, -0.40358], [-0.08057, -0.50968, 1.59025]])
+# Qué lleva el DNG según --matriz (argumento ccm de matrices_dng).
+MATRICES = {'m531': CCM_M531, 'carta': 'carta', 'c713': None}
 # Tabla del firmware (0x429c4c y copia en 0x42a24c, idéntica a la de la C713): código de 8 bits del RAW
 # → valor lineal de 10 bits. El negro ya viene restado (mínimo 0). Justo antes está la tabla inversa.
 DECODE_M531 = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 77, 78, 79, 80, 81, 82, 83, 85, 86, 87, 88, 90, 91, 92, 94, 95, 96, 98, 99, 100, 102, 103, 105, 106, 108, 109, 111, 113, 114, 116, 118, 119, 121, 123, 125, 126, 128, 130, 132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 157, 159, 161, 164, 166, 168, 171, 173, 176, 178, 181, 183, 186, 189, 191, 194, 197, 200, 203, 206, 209, 212, 215, 218, 221, 224, 227, 231, 234, 237, 241, 244, 248, 251, 255, 259, 262, 266, 270, 274, 278, 282, 286, 290, 294, 298, 303, 307, 312, 316, 321, 325, 330, 335, 339, 344, 349, 354, 360, 365, 370, 375, 381, 386, 392, 397, 403, 409, 415, 421, 427, 433, 439, 446, 452, 459, 465, 472, 479, 486, 493, 500, 507, 514, 522, 529, 537, 545, 553, 560, 569, 577, 585, 594, 602, 611, 620, 629, 638, 647, 656, 666, 675, 685, 695, 705, 715, 725, 736, 746, 757, 768, 779, 790, 802, 813, 825, 837, 849, 861, 874, 886, 899, 912, 925, 939, 952, 966, 980, 994, 1008, 1023], dtype=np.uint16)
@@ -758,7 +779,7 @@ def convertir(archivos, salida=None, bits=None, packing=None, width=None, layout
         info['giro'] = giro_pedido(rotar, archivos[0])
     info['orientacion'] = _ETIQUETA_GIRO[info['giro']]
     escribir_dng(salida, img, info['cfa'], negro, blanco, neutro=neutro, orientacion=info['orientacion'],
-                 ccm=CCM_M531 if matriz == 'm531' else None)
+                 ccm=MATRICES[matriz])
     return info
 
 
@@ -774,8 +795,10 @@ def main():
     ap.add_argument('--cfa', choices=list(_CFA))
     ap.add_argument('--black', type=int)
     ap.add_argument('--white', type=int)
-    ap.add_argument('--matriz', choices=['m531', 'c713'], default='m531',
-                    help='m531 = ajustada con cinco fotos reales (tools/ajustar_ccm.py); c713 = la de la C713')
+    ap.add_argument('--matriz', choices=list(MATRICES), default='m531',
+                    help='m531 = ajustada con fotos reales para imitar el JPG de la cámara (tools/ajustar_ccm.py); '
+                         'carta = calibrada con la carta de color, una matriz por luz (tools/calibrar_carta.py; '
+                         'más saturada y con más ruido, ver NOTAS.md); c713 = la de la C713')
     ap.add_argument('--balance', choices=['auto', 'camara', 'fijo'], default='auto',
                     help='auto = por foto (ver elegir_balance); camara = ganancias del JPG (preset o flash); '
                          'fijo = neutro fijo')
