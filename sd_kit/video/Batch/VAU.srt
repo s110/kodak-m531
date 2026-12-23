@@ -1,0 +1,24 @@
+10 REM VAU EXPERIMENTAL: audio del video a 48000 Hz y 16 bits (de fabrica 12000 Hz, 8 bits mu-law): solo RAM. El AVI se arregla en el Mac con tools/avi_audio.py
+20 FOREIGN a = Run_SpecifyFunc(1674172, 1, 0, 4040524, 0, 0, 0, 0, 0)
+30 LOG_PRINT VERIFY a
+40 IF a == 12000 THEN 60
+50 END
+60 FOREIGN b = Run_SpecifyFunc(1674172, 1, 0, 312180, 0, 0, 0, 0, 0)
+70 LOG_PRINT VERIFY b
+80 IF b == 12000 THEN 100
+90 END
+100 FOREIGN c = Run_SpecifyFunc(472806, 1, 0, 4040532, 0, 0, 0, 0, 0)
+110 LOG_PRINT VERIFY c
+120 IF c == 8 THEN 140
+130 END
+140 FOREIGN p = Run_SpecifyFunc(3050116, 2, 0, 4040524, 48000, 0, 0, 0, 0)
+150 FOREIGN q = Run_SpecifyFunc(3050116, 2, 0, 312180, 48000, 0, 0, 0, 0)
+160 FOREIGN r = Run_SpecifyFunc(1306778, 2, 0, 4040532, 16, 0, 0, 0, 0)
+170 FOREIGN e = Run_SpecifyFunc(1674172, 1, 0, 4040524, 0, 0, 0, 0, 0)
+180 LOG_PRINT VERIFY e
+190 FOREIGN f = Run_SpecifyFunc(1674172, 1, 0, 312180, 0, 0, 0, 0, 0)
+200 LOG_PRINT VERIFY f
+210 FOREIGN g = Run_SpecifyFunc(472806, 1, 0, 4040532, 0, 0, 0, 0, 0)
+220 LOG_PRINT VERIFY g
+230 END
+RUN

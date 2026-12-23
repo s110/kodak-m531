@@ -1,0 +1,7 @@
+10 REM VCFV: solo lectura, estado del estabilizador de video y de sus margenes
+20 FOREIGN a = Run_SpecifyFunc(472806, 1, 0, 4036230, 0, 0, 0, 0, 0)
+30 LOG_PRINT VERIFY a
+40 FOREIGN b = Run_SpecifyFunc(1674172, 1, 0, 4036324, 0, 0, 0, 0, 0)
+50 LOG_PRINT VERIFY b
+60 END
+RUN

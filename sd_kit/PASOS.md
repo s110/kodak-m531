@@ -338,6 +338,86 @@ vista en vivo hasta soltar el RAW.
 11. Con M4S no usar ráfaga, panorama, exposición prolongada ni escenas nocturnas. Tras pasar por
     panorama, apagar y encender. Para volver al kit diario basta quitar `M4S` de la lista.
 
+## Paso 12 — Video: más bitrate (VBR) y audio de 48 kHz y 16 bits (VAU), sólo RAM — sin probar
+Análisis: `../NOTAS.md`, sección "Video: qué se puede exprimir". De fábrica el video es MJPEG 640×480
+a ~12 Mb/s y el audio es μ-law de 8 bits a 12 kHz (el "estéreo" es el mismo canal dos veces).
+- **VBR** cambia dos literales del código, que se leen como datos: el tamaño objetivo de cada cuadro
+  pasa de 50.244 B a 96.000 B (~23 Mb/s, unos 2,9 MB/s en la tarjeta).
+- **VAU** cambia la frecuencia (en el bloque del video y en el literal que la repone) a 48.000 Hz y
+  los bits a 16. La cámara etiqueta igual el audio como μ-law: los clips se arreglan en el Mac con
+  `tools/avi_audio.py`.
+
+Ninguno corrió todavía en la cámara. Antes: `python3 -I tools/e2e_scripts.py` (76 casos) y
+`.venv/bin/python -I tools/e2e_avi_audio.py` (11 casos). Batería cargada. SD rápida (la PROGRADE).
+
+1. Claude deja en `Batch/` de la SD los archivos de `video/Batch`: `VBR.srt`, `VAU.srt` y
+   `BatchScripts.txt` (VBR, VAU). **Va sin el kit diario**: es una sesión sólo de video. Preparación
+   como en el paso 1 (verificador, `cp -X`, `dot_clean`, verificador sobre la SD, hashes). Batería
+   fuera unos segundos antes de encender.
+2. Encender, esperar a que desaparezca "Run…" sin tocar nada y pasar a video.
+3. Tres clips, cada uno con sonido (hablar cerca de la cámara, o música):
+   - A: 20 s de una escena con luz y detalle fino (hojas, texto, una tela), cámara quieta.
+   - B: 1 minuto moviendo la cámara despacio sobre esa misma escena. Es la prueba de la tarjeta.
+   - C: 15 s con poca luz.
+   Anotar si algún clip se cortó solo, si apareció un aviso y cuánto tiempo restante decía la pantalla.
+4. Reproducir el clip A en la cámara y anotar si se ve y cómo suena (puede sonar mal o no sonar: la
+   cámara lee la cabecera μ-law; lo que vale es el archivo en el Mac).
+5. Apagar, sacar la SD y traerla. Claude copia los clips a `dump/videoN` con `SHA256SUMS` y corre
+   `tools/avi_audio.py` sobre la copia, nunca sobre la SD. Tiene que ser la versión del 2026-12-22 o posterior: la
+   primera rechazaba los clips de menos de 1 GB.
+6. Esperado en los `.LOG`:
+   - `VBR.LOG`: `VERIFY: 50244`, `50244`, `96000`, `96000`.
+   - `VAU.LOG`: `VERIFY: 12000`, `12000`, `8`, `48000`, `48000`, `16`.
+7. Esperado en los clips: unos 3 MB por segundo con el audio (de fábrica ~1,5), menos bloques en zonas planas y
+   oscuras; tras `avi_audio.py`, ffprobe dice `pcm_s16le`, 48000 Hz, 2 canales, y la voz suena a la
+   velocidad correcta y sin el siseo del μ-law.
+8. Cómo leer un resultado distinto:
+   - `VBR.LOG` con un número ≠ 50244, o `VAU.LOG` con `12000` y un número ≠ 12000, o un `8` que no
+     aparece: el firmware no es el del volcado o el script ya se aplicó (la RAM no se reinició). No
+     escribió nada; batería fuera y repetir. Anotar los números.
+   - El clip se corta a los pocos segundos o sale un aviso de tarjeta: la escritura no aguanta
+     ~3 MB/s. La grabación debe cerrar bien el clip. Anotar a los cuántos segundos: el siguiente intento es VBR con
+     80.000 B por cuadro. VAU solo no sirve: le quita ~11 % de datos a la imagen.
+   - La cámara se congela al empezar a grabar: batería y SD fuera; nada queda escrito. Repetir con
+     `BatchScripts_VBR.txt` y después con `BatchScripts_VAU.txt` para ver cuál fue.
+   - Audio en silencio, con ruido, o a otra velocidad tras el arreglo: el códec no tomó 48 kHz o los
+     16 bits no salen como PCM con signo. Guardar la SD tal cual; el video debe estar bien.
+   - Video igual de pesado que de fábrica (~1,5 MB/s): el compresor no toma el objetivo de
+     `0x3d98f4`. Guardar la SD tal cual.
+9. Con el kit puesto:
+   - El tiempo restante que se ve antes de grabar usa el caudal de fábrica: la tarjeta se llena en la mitad. Durante la
+     grabación sí sigue el caudal nuevo. Un clip se corta solo en el tope de 2 GB, a los ~12 min y medio.
+   - VAU cambia también la frecuencia de las notas de voz: no grabarlas ni reproducirlas.
+   - Para deshacer: apagar y sacar la batería.
+
+## Paso 13 — Kit diario rápido (`diario_rapido`): lo mismo que `m4_diario_s` en tres scripts — sin probar
+Deja la RAM igual byte a byte que `m4_diario_s`, con 41 operaciones de tarjeta en vez de 103, y pone la ranura única
+antes del modo 4. 5 s de "Run…" son fijos del firmware. Análisis: `../NOTAS.md`, sección "Kit de arranque rápido".
+Antes: `python3 -I tools/e2e_kit.py` (24 casos, ~4 min). Si algo sale mal, volver a `m4_diario_s`.
+1. `diario_rapido/Batch` entero en la SD (KIT1, KIT2, KIT3 y `BatchScripts.txt`), con la preparación del paso 1. Batería
+   fuera unos segundos.
+2. Encender sin tocar nada y cronometrar hasta que desaparezca "Run…". Comparar otro día con `m4_diario_s`.
+3. Tres fotos con 15 s entre una y otra. Revisar una en pantalla: sin ruido de colores.
+4. Una foto y, sin esperar, el disparador varias veces durante 10 s (prueba B del paso 11).
+5. En otro encendido, disparar una vez durante "Run…". Esperado: JPG entero; el RAW puede ser de 14,1 MB.
+6. Esperado: `KIT1.LOG` `4`, `KIT2.LOG` y `KIT3.LOG` `4472856`; RAW de 21.150.720 B en 3 y 4.
+7. `KIT1.LOG` con `1`: había una captura en curso y el kit se quedó en modo 0 a propósito (JPG normales y RAW de 8 bits
+   hasta apagar y encender). Otro número: el valor que no coincidió; no se aplicó.
+8. La regla no cambia: no tocar el disparador hasta que desaparezca "Run…".
+
+## Paso 14 — Añadidos del video, de a uno y sólo si el paso 12 salió bien — sin probar
+Archivos en `video/Batch`; en cada tanda se copia la lista indicada como `BatchScripts.txt`. Batería fuera antes de cada
+una; esperar a que desaparezca "Run…" y grabar después.
+1. **PCM** (`BatchScripts_PCM.txt`): 20 s. El clip debe sonar bien en el Mac sin `avi_audio.py`. `PCM.LOG`: `16`,
+   `991040`, `55303`, `48000`, `55297`. Si sigue saliendo μ-law, `avi_audio.py` lo arregla.
+2. **BUF** (`BatchScripts_BUF.txt`): 20 s y luego un clip hasta que se corte solo (~12 min 26 s, ~2,15 GB). `BUF.LOG`:
+   `152`, `32`. Es la prueba de la tarjeta después de 1 GB.
+3. **VCF** (`BatchScripts_VCF.txt`), con trípode: 15 s sin scripts y 15 s con VCF, misma escena sin mover la cámara. Campo
+   un 13 % más ancho y centrado. `VCF.LOG`: `1`, `2097184`, `0`, `0`. Si no cambia, salta o sale partido, correr
+   `BatchScripts_VCFV.txt`: `1` en la primera línea = la cámara repuso el estabilizador; descartar VCF.
+4. **Foto y video juntos** (`unico/Batch`: KIT1, KIT2, KIT3 y KITV), sólo si pasaron los pasos 12 y 13: una foto, un clip de
+   20 s, otra foto. `KITV.LOG`: `16`. Con él, no grabar ni reproducir notas de voz.
+
 ## Para deshacer todo
 Borrar de la SD: `HiddenMenu/`, `ENABLE_NAND_TOOL`, `DISABLE_AUTO_POWER_OFF`, `Batch/` (incluye los
 `*.log` del intérprete), `TP$BATCH` y `TEMP.SRT` si aparecen en la raíz, y los `._*`, `.fseventsd`,

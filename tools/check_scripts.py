@@ -59,6 +59,7 @@ ZONAS_PROHIBIDAS = ZONAS_INTOCABLES + [(0x0, 0x48000, 'vectores y pilas')]
 RAM_MAX = 0x4000000
 CLAVES = {'REM', 'LET', 'END', 'IF', 'THEN', 'ELSE', 'GOTO', 'GOSUB', 'RETURN', 'SYSTEM', 'FOREIGN',
           'DEBUGGING', 'TRUE', 'FALSE', 'LOG_PRINT', 'VERIFY', 'IGNORE'}  # LOG_PRINT VERIFY|IGNORE <expresión>
+LARGO_MAXIMO = 249   # con 250 el intérprete de fábrica da "IO buffer too small" y para la CPU (0x4b4e0)
 RESERVADOS = {'reset', 'iso_calibration', 'battestcipa', 'battestpreview', 'preview'}
 
 # esquema de argumentos: lista de ('int', min, max) | ('str',) | ('val',) = entero literal o variable
@@ -179,6 +180,8 @@ def revisar_srt(ruta):
             errores.append(f'{ruta}: línea sin número no admitida: {x!r}')
     numeradas = [l for l in lineas if l.strip() and re.match(r'\d', l.strip())]
     for n, l in enumerate(lineas, 1):
+        if len(l) > LARGO_MAXIMO:
+            errores.append(f'{ruta}:{n}: {len(l)} caracteres; el intérprete detiene la cámara con más de {LARGO_MAXIMO}')
         if not l.strip() or not re.match(r'\d', l.strip()):
             continue
         m = re.match(r'(\d+) (.*)$', l)

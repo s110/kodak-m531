@@ -98,6 +98,40 @@ Cómo puede fallar el verificador (escrito antes del código; cada punto es un c
       instrucción del firmware de fábrica (no de constantes de la prueba): con 0 el reparto vuelve a
       dos ranuras de 14,1 MB y el RAW del modo 4 ya no cabe en una; con el literal queda una. Control:
       el mismo firmware con la llamada de `0x13d9c6` anulada debe dar "la cola de M4S sigue puesta".
+  F26. VBR (video con cuadros más grandes) escribe palabras que no son el tamaño objetivo de cada
+      cuadro del video VGA, o ese tamaño no llega al compresor. Se coteja con el firmware de fábrica:
+      los literales `0xdf514` y `0xdfc30` valen 50244; cada uno lo carga UNA sola instrucción de todo
+      el código (barrido de `ld_s rN,[pcl,u]` y `ld rN,[pcl,s9]`, posición par por posición par, y de
+      punteros de 32 bits): `0xdf2c6` en la rama de 640 de `0xdf234` (`cmp r0,640` en `0xdf2ae`), que
+      salta a `0xdf2a8` (`bl 0x72684`), y `0xdfba2` en la rama de 640 de `0xdfb6c` (cierre del
+      archivo). `0x72684` guarda r0 en la palabra del literal de `0x729b4`, que es la estructura del
+      compresor (literal de `0x72588`, cargado en `0x7235e`) + 0x2c; `0x72480` la lee y, si no es 0,
+      la pone como objetivo en `+0x24`. El valor nuevo debe quedar por debajo del tope por cuadro del
+      VGA, `+0x28` = `mov_s r0,3; asl_s r0,r0,0x10` en `0x72452`.
+  F27. VBR escribe con un literal distinto del de fábrica (firmware distinto del volcado, o script ya
+      aplicado), deja aplicado uno solo de los dos (el archivo declararía un tamaño y el compresor
+      usaría otro), no relee, o cambia otros bytes. Se ejecuta entero sobre el firmware de fábrica en
+      cuatro estados, y un control con el valor escrito cambiado.
+  F28. VAU (audio del video a 48 kHz y 16 bits) escribe palabras que no son la frecuencia ni los
+      bits que lee la grabación, o la frecuencia nueva no la acepta el códec, o la cabecera del AVI
+      no queda como se documenta. Se coteja con el firmware de fábrica y la RAM volcada: el bloque
+      del video es el literal de `0xdf210` (`ld r14,[pcl,-76]` en `0xdf25e`); al empezar a grabar,
+      `0xdf3a0` y `0xdf4aa` leen la frecuencia en `+0x20` (`ld_s r0,[r14,0x20]`) y `0xdf39e`/`0xdf4bc`
+      los bits en `+0x28` (`ldw_s`) y los comparan con 16; el único puntero del código a `+0x20` es
+      el literal de `0xdfc44`, que sólo carga `0xdfc34` para reponer la frecuencia desde `0x4c370`
+      (`ld_s r0,[pcl,4]` → literal `0x4c374` = 12000, que nadie más lee por pcl), así que VAU cambia
+      también ese literal. El driver (`0x11ece8`) traduce 48000 al
+      índice 8 y cualquier frecuencia que no conoce al 1 (11025 Hz). La RAM volcada tiene 12000, 8 y
+      el estéreo (`+0x2a`) en 0. La cabecera la arma `0x14c928` con el formato de `0x14fcde`
+      (`mov r6,1`), que `0x14c94e` traduce a 7 (μ-law) sin mirar los bits: el AVI de 16 bits sale
+      etiquetado como μ-law y hay que arreglarlo en el Mac (`tools/avi_audio.py`).
+  F29. VAU escribe con la frecuencia o el literal distintos de 12000 o los bits distintos de 8, deja
+      aplicado sólo una parte, usa poke32 sobre los bits (pisaría el estéreo de `+0x2a`), no relee, o
+      cambia otros bytes. Se ejecuta entero sobre el firmware de fábrica más el bloque del volcado en
+      cinco estados, y un control con el valor escrito cambiado.
+  F30. El kit de video no pasa el verificador, sus listas nombran otra cosa (`BatchScripts.txt` =
+      VBR, VAU; `BatchScripts_VBR.txt` = VBR; `BatchScripts_VAU.txt` = VAU), o alguna, armada sola
+      como iría a la SD, no pasa.
 
 Corre la CLI de verdad sobre carpetas armadas en work/e2e_scripts/. Artefacto:
 work/e2e_scripts/reporte.json (veredicto por caso, salida de la CLI y SHA-256 de cada script).
@@ -233,6 +267,41 @@ ORI_LITERAL, ORI_COMPUERTA, ORI_SALIDA = 0xf032c, 0xf02b6, 0xf036a
 ORI_CODIGO = [0x8f00, 0xe080, 0x00b2, 0x0001, 0x8f01, 0xe080, 0x00aa, 0x0001]
 ORI_ESTADOS = (0x0101, 0x0100)                                   # los que el firmware puede dejar
 ORI_AJENOS = (0x0001, 0x0000, 0x0201, 0x0102, 0xffff, 0x0180)    # ya aplicado, o desconocidos
+# F26/F27: VBR. Literales del tamaño objetivo de cada cuadro VGA y su camino al compresor; medias
+# palabras (LE) del firmware de fábrica, leídas en el desensamblado.
+VBR_LITERALES, VBR_NUEVO = (0xdf514, 0xdfc30), 96000
+VBR_CARGAS = {0xdf514: [('ld_s', 0xdf2c6)], 0xdfc30: [('ld_s', 0xdfba2)]}
+VBR_FABRICA = {
+    0xdf2ae: 0x208c, 0xdf2b0: 0x800a,    # cmp r0,640           (0xdf234, inicio de la grabación)
+    0xdf2c6: 0xd094,                     # ld_s r0,[pcl,0x250]  (literal 0xdf514)
+    0xdf2c8: 0xf1f0,                     # b_s 0xdf2a8
+    0xdfb9c: 0x208c, 0xdfb9e: 0x800a,    # cmp r0,640           (0xdfb6c, cierre del archivo)
+    0xdfba2: 0xd724,                     # ld_s r15,[pcl,0x90]  (literal 0xdfc30)
+    0x72684: 0xd1cc, 0x72686: 0x7fe0, 0x72688: 0xa100,   # ld_s r1,[pcl,0x330]; j_s.d [blink]; st_s r0,[r1,0]
+    0x7235e: 0xd68b,                     # ld_s r14,[pcl,0x22c] (estructura del compresor, literal 0x72588)
+    0x72446: 0x208c, 0x72448: 0x800a,    # cmp r0,640
+    0x7244c: 0xd819, 0x7244e: 0xb80b, 0x72450: 0xa609,   # objetivo por omisión 0x19<<11 en +0x24
+    0x72452: 0xd803, 0x72454: 0xb810,    # tope por cuadro 3<<16
+    0x72456: 0xf1f6, 0x72440: 0xa60a,    # b_s 0x72440: st_s r0,[r14,0x28]
+    0x72480: 0x860b, 0x72482: 0xe080, 0x72484: 0xf202, 0x72486: 0xa609,  # si [+0x2c] ≠ 0, objetivo = [+0x2c]
+}
+# F28/F29: VAU. Bloque del video (literal de 0xdf210) y sus campos de audio; driver y cabecera.
+VAU_BLOQUE = 0x3da72c
+VAU_FRECUENCIA, VAU_BITS, VAU_ESTEREO, VAU_LITERAL = VAU_BLOQUE + 0x20, VAU_BLOQUE + 0x28, VAU_BLOQUE + 0x2a, 0x4c374
+VAU_NUEVO = (48000, 16)
+VAU_FABRICA = {
+    0xdf25e: 0x17b4, 0xdf260: 0xf00e,    # ld r14,[pcl,-76]     (bloque, literal 0xdf210)
+    0xdf39e: 0x9634, 0xdf3a0: 0x8608, 0xdf3a2: 0xe190,   # ldw_s r1,[r14,0x28]; ld_s r0,[r14,0x20]; cmp_s r1,0x10
+    0xdf4aa: 0x8608,                     # ld_s r0,[r14,0x20]   (frecuencia que va a 0x58524)
+    0xdf4bc: 0x96b4, 0xdf4c2: 0xe590,    # ldw_s r13,[r14,0x28]; cmp_s r13,0x10
+    0x4c370: 0x7fe0, 0x4c372: 0xd001,    # j_s.d [blink]; ld_s r0,[pcl,4] (literal 0x4c374)
+    0xdfc3a: 0xd103, 0xdfc3c: 0xa100,    # ld_s r1,[pcl,0xc] (literal 0xdfc44); st_s r0,[r1,0]
+    0x11ecee: 0xd901,                    # mov_s r1,1: frecuencia desconocida -> índice 1 (11025 Hz)
+    0x11ed32: 0x70d7, 0x11ed34: 0x0000, 0x11ed36: 0xbb80, 0x11ed3c: 0xd808,   # 48000 -> índice 8
+    0x11ed54: 0x960c, 0x11ed5c: 0xe090,  # ldw_s r0,[r14,0x18]; cmp_s r0,0x10: 16 bits -> formato lineal
+    0x14fcde: 0x264a, 0x14fce0: 0x0040,  # mov r6,0x1 antes de bl 0x14c928 (cabecera del AVI)
+    0x14c956: 0xe081, 0x14c95a: 0xd807,  # r6 == 1 -> wFormatTag 7 (μ-law)
+}
 LINEA_COLGADA = '460 FOREIGN Run_SpecifyFunc(3050116, 2, 0, 1785216, 4472856, 0, 0, 0, 0)'
 
 casos = []
@@ -622,6 +691,111 @@ def destino_bl(fw, pc):
     return (pc & ~3) + ((d - (1 << 23) if d >> 22 else d) << 2)
 
 
+def cargas_pcl(destino):
+    """Instrucciones que leen la palabra `destino` relativa a pcl (`ld_s rN,[pcl,u8·4]` y
+    `ld rN,[pcl,s9]`, con y sin .as), más los punteros de 32 bits a ella. Cada posición par."""
+    fw = open(STOCK, 'rb').read()
+    fin = min(len(fw), 0x3a0000 - STOCK_BASE) - 4
+    refs = []
+    for off in range(0, fin, 2):
+        pc = STOCK_BASE + off
+        h0, h1 = fw[off] | fw[off + 1] << 8, fw[off + 2] | fw[off + 3] << 8
+        if pc % 4 == 0 and fw[off:off + 4] == destino.to_bytes(4, 'little'):
+            refs.append(('puntero', pc))
+        if h0 >> 11 == 0x1a and (pc & ~3) + 4 * (h0 & 0xff) == destino:
+            refs.append(('ld_s', pc))
+        w = h0 << 16 | h1
+        if w >> 27 == 2 and (w >> 24 & 7 | (w >> 12 & 7) << 3) == 63:
+            s9 = w >> 16 & 0xff | (w >> 15 & 1) << 8
+            s9 = s9 - 0x200 if s9 & 0x100 else s9
+            if (pc & ~3) + (s9 << 2 if w >> 9 & 3 == 3 else s9) == destino:
+                refs.append(('ld', pc))
+    return refs
+
+
+def fabrica16(fw, esperado):
+    """Medias palabras de `esperado` ({dirección: valor}) que no coinciden con el firmware `fw`."""
+    return [f'{x:#x}: {int.from_bytes(fw[x - STOCK_BASE:x - STOCK_BASE + 2], "little"):#06x} ≠ {v:#06x}'
+            for x, v in esperado.items() if int.from_bytes(fw[x - STOCK_BASE:x - STOCK_BASE + 2], 'little') != v]
+
+
+def pokes_de(crudo):
+    """{dirección: valor} de las escrituras (poke32/poke16) de un script."""
+    return {int(d): int(v) for f, d, v in re.findall(r'Run_SpecifyFunc\((\d+), 2, 0, (\d+), (\d+),', crudo.decode('ascii'))
+            if int(f) in POKE}
+
+
+def revisar_vbr(crudo):
+    """F27: VBR entero sobre el firmware de fábrica en cuatro estados. (ok, detalle)."""
+    a, b = VBR_LITERALES
+    nuevo = VBR_NUEVO
+    estados = {  # nombre: (valor en a, valor en b, log esperado, escribe)
+        'de fábrica': (50244, 50244, [50244, 50244, nuevo, nuevo], True),
+        'ya aplicado': (nuevo, nuevo, [nuevo], False),
+        'sólo el segundo distinto': (50244, nuevo, [50244, nuevo], False),
+        'otro firmware': (0, 50244, [0], False),
+    }
+    problemas = []
+    for nombre, (va, vb, log_esperado, escribe) in estados.items():
+        mem = MemoriaDeFabrica({a + k: va >> 8 * k & 0xff for k in range(4)})
+        mem.update({b + k: vb >> 8 * k & 0xff for k in range(4)})
+        try:
+            log, ops = simular(crudo, mem)
+        except (KeyError, ValueError) as e:
+            problemas.append(f'{nombre}: {type(e).__name__} {e}')
+            continue
+        escrituras = [o for o in ops if o[0] == 'w']
+        tocados = set(mem.cambiados()) - {x for x in range(a, a + 4) if va != 50244} - {x for x in range(b, b + 4) if vb != 50244}
+        if escribe:
+            bien = escrituras == [('w', a, 4, nuevo), ('w', b, 4, nuevo)] and tocados <= set(range(a, a + 4)) | set(range(b, b + 4)) \
+                and ops[-2:] == [('r', a, 4, nuevo), ('r', b, 4, nuevo)] \
+                and ops.index(('r', b, 4, vb)) < ops.index(escrituras[0])
+        else:
+            bien = not escrituras
+        if not bien or log != log_esperado:
+            problemas.append(f'{nombre}: log {log}, escrituras {escrituras}, bytes tocados {sorted(map(hex, tocados))}')
+    return not problemas, f'{len(estados)} estados; problemas: {problemas}'
+
+
+def revisar_vau(crudo):
+    """F29: VAU entero sobre el firmware de fábrica más el bloque del video del volcado."""
+    ram = open(RAM, 'rb').read()
+    bloque = {x: ram[x] for x in range(VAU_BLOQUE, VAU_BLOQUE + 0x48)}
+    fr, lit, bits = VAU_FRECUENCIA, VAU_LITERAL, VAU_BITS
+    nf, nb = VAU_NUEVO
+    estados = {  # nombre: (frecuencia, literal, bits, estéreo, log esperado, escribe)
+        'volcado': (12000, 12000, 8, 0, [12000, 12000, 8, nf, nf, nb], True),
+        'estéreo en 1 (tras grabar)': (12000, 12000, 8, 1, [12000, 12000, 8, nf, nf, nb], True),
+        'ya aplicado': (nf, nf, nb, 0, [nf], False),
+        'literal ajeno': (12000, nf, 8, 0, [12000, nf], False),
+        'bits ajenos': (12000, 12000, nb, 0, [12000, 12000, nb], False),
+    }
+    problemas = []
+    for nombre, (vf, vl, vb, est, log_esperado, escribe) in estados.items():
+        mem = MemoriaDeFabrica(bloque)
+        mem.update({fr + k: vf >> 8 * k & 0xff for k in range(4)})
+        mem.update({lit + k: vl >> 8 * k & 0xff for k in range(4)})
+        mem.update({bits: vb & 0xff, bits + 1: vb >> 8, VAU_ESTEREO: est})
+        previo = {x: mem[x] for x in list(range(VAU_BLOQUE, VAU_BLOQUE + 0x48)) + list(range(lit, lit + 4))}
+        try:
+            log, ops = simular(crudo, mem)
+        except (KeyError, ValueError) as e:
+            problemas.append(f'{nombre}: {type(e).__name__} {e}')
+            continue
+        escrituras = [o for o in ops if o[0] == 'w']
+        tocados = {x for x in previo if mem[x] != previo[x]}
+        if escribe:
+            bien = escrituras == [('w', fr, 4, nf), ('w', lit, 4, nf), ('w', bits, 2, nb)] \
+                and tocados <= set(range(fr, fr + 4)) | set(range(lit, lit + 4)) | {bits, bits + 1} \
+                and mem[VAU_ESTEREO] == est and ops[-3:] == [('r', fr, 4, nf), ('r', lit, 4, nf), ('r', bits, 2, nb)] \
+                and ops.index(('r', bits, 2, vb)) < ops.index(escrituras[0])
+        else:
+            bien = not escrituras and not tocados
+        if not bien or log != log_esperado:
+            problemas.append(f'{nombre}: log {log}, escrituras {escrituras}, bytes tocados {sorted(map(hex, tocados))}')
+    return not problemas, f'{len(estados)} estados; problemas: {problemas}'
+
+
 def cola_tras_panorama(fw, ram, crudo):
     """F25: corre M4S sobre la estructura del volcado y aplica la entrada en panorama (0x13d99c) tal
     como está en `fw`. Devuelve (problemas, {valor pedido: (cola que queda, ranuras)}, valor según el
@@ -870,6 +1044,73 @@ def main():
            lista == ['M4L', 'M4Q', 'M4W', 'M4S', 'EET', 'EETV'] and not distintos
            and leer('m4_diario', 'Batch', 'BatchScripts.txt').decode().split() == comunes,
            f'BatchScripts.txt = {lista}; scripts distintos del kit diario: {distintos}')
+
+    # F26: VBR contra el firmware de fábrica
+    vbr, vau = leer('video', 'Batch', 'VBR.srt'), leer('video', 'Batch', 'VAU.srt')
+    w16 = lambda x: int.from_bytes(fwb[x - STOCK_BASE:x - STOCK_BASE + 2], 'little')
+    w32 = lambda x: int.from_bytes(fwb[x - STOCK_BASE:x - STOCK_BASE + 4], 'little')
+    distintas = fabrica16(fwb, VBR_FABRICA)
+    cargas = {lit: cargas_pcl(lit) for lit in VBR_LITERALES}
+    compresor = w32((0x7235e & ~3) + 4 * (w16(0x7235e) & 0xff))
+    objetivo = w32((0x72684 & ~3) + 4 * (w16(0x72684) & 0xff))
+    tope = (w16(0x72452) & 0xff) << (w16(0x72454) & 0x1f)
+    anotar('vbr_contra_firmware', 'F26',
+           not distintas and all(w32(x) == 50244 for x in VBR_LITERALES) and cargas == VBR_CARGAS
+           and destino_bl(fwb, 0xdf2a8) == 0x72684 and objetivo == compresor + 0x2c
+           and pokes_de(vbr) == {x: VBR_NUEVO for x in VBR_LITERALES} and 50244 < VBR_NUEVO < tope,
+           f'literales {[w32(x) for x in VBR_LITERALES]}; quién los carga {cargas}; 0xdf2a8 llama a '
+           f'{destino_bl(fwb, 0xdf2a8) and hex(destino_bl(fwb, 0xdf2a8))}; 0x72684 guarda en {objetivo:#x} = '
+           f'compresor {compresor:#x} + {objetivo - compresor:#x}; tope por cuadro VGA {tope} B, VBR escribe '
+           f'{pokes_de(vbr)}; medias palabras distintas: {distintas}')
+
+    # F27: VBR ejecutado; control con el valor escrito cambiado en uno solo de los literales
+    ok, detalle = revisar_vbr(vbr)
+    anotar('vbr_ejecutado', 'F27', ok, detalle)
+    ok, detalle = revisar_vbr(mutar(vbr, '916528, 96000', '916528, 96001'))
+    anotar('vbr_control_valor_mutado', 'F27', not ok and 'de fábrica: log' in detalle, detalle)
+
+    # F28: VAU contra el firmware de fábrica y la RAM volcada
+    distintas = fabrica16(fwb, VAU_FABRICA)
+    bloque = w32((0xdf25c & ~3) - 76)
+    tabla, pc = {}, 0x11ece8
+    while w16(pc) == 0x70d7:                     # cmp_s r0,limm; bne_s; j_s.d [blink]; mov_s r0,N|r1
+        valor = w16(pc + 2) << 16 | w16(pc + 4)
+        extra = 2 if pc == 0x11ece8 else 0       # la primera lleva además mov_s r1,1
+        final = w16(pc + 10 + extra)
+        tabla[valor] = final & 0xff if final >> 8 == 0xd8 else ('r1', w16(0x11ecee) & 0xff)
+        pc += 12 + extra
+    r32 = lambda x: int.from_bytes(ramb[x:x + 4], 'little')
+    escritores = cargas_pcl(VAU_FRECUENCIA)
+    anotar('vau_contra_firmware', 'F28',
+           not distintas and bloque == VAU_BLOQUE and w32(VAU_LITERAL) == 12000
+           and cargas_pcl(VAU_LITERAL) == [('ld_s', 0x4c372)] and escritores == [('puntero', 0xdfc44)]
+           and cargas_pcl(0xdfc44) == [('ld_s', 0xdfc3a)] and destino_bl(fwb, 0xdfc36) == 0x4c370
+           and tabla.get(48000) == 8 and 24000 not in tabla and 32000 not in tabla
+           and r32(VAU_FRECUENCIA) == 12000 and r32(VAU_BITS) & 0xffff == 8 and ramb[VAU_ESTEREO] == 0
+           and pokes_de(vau) == {VAU_FRECUENCIA: 48000, VAU_LITERAL: 48000, VAU_BITS: 16},
+           f'bloque {bloque:#x}; literal {w32(VAU_LITERAL)}, lo carga {cargas_pcl(VAU_LITERAL)}; punteros a la '
+           f'frecuencia {escritores}, cargados en {cargas_pcl(0xdfc44)}; frecuencias del códec -> índice '
+           f'{tabla}; volcado: {r32(VAU_FRECUENCIA)} Hz, {r32(VAU_BITS) & 0xffff} bits, estéreo {ramb[VAU_ESTEREO]}; '
+           f'VAU escribe {pokes_de(vau)}; medias palabras distintas: {distintas}')
+
+    # F29: VAU ejecutado; control con el valor escrito cambiado
+    ok, detalle = revisar_vau(vau)
+    anotar('vau_ejecutado', 'F29', ok, detalle)
+    ok, detalle = revisar_vau(mutar(vau, '4040532, 16,', '4040532, 17,'))
+    anotar('vau_control_valor_mutado', 'F29', not ok and 'volcado: log' in detalle, detalle)
+
+    # F30: el kit de video y sus variantes, tal como van a la SD
+    debe_pasar('kit_video', 'F30', os.path.join(KIT, 'video', 'Batch'))
+    listas = {n: leer('video', 'Batch', n).decode().split()
+              for n in os.listdir(os.path.join(KIT, 'video', 'Batch')) if n.endswith('.txt')}
+    anotar('kit_video_listas', 'F30',
+           listas == {'BatchScripts.txt': ['VBR', 'VAU'], 'BatchScripts_VBR.txt': ['VBR'],
+                      'BatchScripts_VAU.txt': ['VAU'], 'BatchScripts_PCM.txt': ['VBR', 'VAU', 'PCM'],
+                      'BatchScripts_BUF.txt': ['VBR', 'VAU', 'PCM', 'BUF'], 'BatchScripts_VCF.txt': ['VCF'],
+                      'BatchScripts_VCFV.txt': ['VCFV']}, f'{listas}')
+    for nombre in ('VBR', 'VAU', 'PCM', 'BUF', 'VCF', 'VCFV'):
+        debe_pasar(f'sd_{nombre}', 'F30',
+                   carpeta(f'sd_{nombre}', {nombre + '.srt': leer('video', 'Batch', nombre + '.srt')}, [nombre]))
 
     # F1 + F8: el script que colgó la cámara, tal cual quedó respaldado
     colgado = open(os.path.join(COLGADO, 'EET.srt'), 'rb').read()

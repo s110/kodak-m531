@@ -21,6 +21,8 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
   foto anterior daña el JPG de esa foto (3 de 3 casos) y puede colgar la cámara. Regla: 15 s entre
   disparos. Con espera forzada: `sd_kit/m4_diario_s` (añade `M4S`, una sola ranura de RAW; sólo RAM),
   probado el 2026-12-08: 0 JPG dañados de 26, con disparos a 7 s que con el kit diario dañaban.
+- **Sin probar en la cámara (2026-12-22)**: kit diario en 3 scripts (`sd_kit/diario_rapido`, paso 13) y video con más
+  bitrate y audio de 48 kHz y 16 bits (`sd_kit/video`, pasos 12 y 14).
 - **Conversor RAW → DNG** (`tools/m531raw.py`): formato por tamaño, curva de descompresión del firmware,
   patrón GBRG, matriz ajustada; balance desde el JPG (modo 0) o por foto desde el propio RAW (lo claro y
   menos cálido de la escena, con reserva a las ganancias de la cámara); DNG con la orientación decidida por el contenido
@@ -62,8 +64,11 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
 | `tools/leer_ram.py` | lee la RAM de la cámara por USB (CD virtual, sin SD) |
 | `tools/verificar_volcados.py` | comprueba los volcados de la NAND Tool (tamaños, hashes, RHIR, boot, tabla) |
 | `tools/ajustar_ccm.py` | ajusta y valida la matriz de color con pares RAW/JPG |
+| `tools/calibrar_carta.py` | calibración de color con la carta de 24 parches: una matriz por luz (`m531raw.py --matriz carta`), con validación |
 | `tools/medir_balance.py` | error del balance por foto contra 23 fotos con verdad independiente |
 | `tools/comparar_bits.py` | P8 (8 bits con curva) contra M4L (12 bits): ruido, niveles, rango y recortes |
-| `tools/e2e_raw.py`, `tools/e2e_orientacion.py`, `tools/e2e_importar.py`, `tools/e2e_conversor.py`, `tools/e2e_web.py` (+ `tools/e2e_web_nodo.mjs`), `tools/e2e_auto_vault.py`, `tools/e2e_fw.py`, `tools/e2e_nand.py`, `tools/e2e_scripts.py` | pruebas de punta a punta |
+| `tools/genkit.py` | genera los kits `sd_kit/diario_rapido` (foto, 3 scripts) y `sd_kit/unico` (foto y video) con guardias leídas del firmware |
+| `tools/avi_audio.py` | arregla la cabecera de los AVI grabados con el kit de video (audio de 16 bits etiquetado μ-law por la cámara) |
+| `tools/e2e_raw.py`, `tools/e2e_orientacion.py`, `tools/e2e_importar.py`, `tools/e2e_conversor.py`, `tools/e2e_web.py` (+ `tools/e2e_web_nodo.mjs`), `tools/e2e_auto_vault.py`, `tools/e2e_fw.py`, `tools/e2e_nand.py`, `tools/e2e_scripts.py`, `tools/e2e_kit.py`, `tools/e2e_video_imagen.py`, `tools/e2e_video_emulado.py`, `tools/e2e_avi_audio.py` | pruebas de punta a punta |
 
 Los volcados, binarios del fabricante, fotos y la RAM de la cámara no están en el repo (`.gitignore`).

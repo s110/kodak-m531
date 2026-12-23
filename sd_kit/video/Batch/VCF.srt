@@ -1,0 +1,17 @@
+10 REM VCF EXPERIMENTAL: video VGA con el campo completo del sensor (512 lineas en vez de 452) a cambio del estabilizador digital: solo RAM
+20 FOREIGN a = Run_SpecifyFunc(472806, 1, 0, 4036230, 0, 0, 0, 0, 0)
+30 LOG_PRINT VERIFY a
+40 IF a == 1 THEN 60
+50 END
+60 FOREIGN b = Run_SpecifyFunc(1674172, 1, 0, 4036324, 0, 0, 0, 0, 0)
+70 LOG_PRINT VERIFY b
+80 IF b == 2097184 THEN 100
+90 END
+100 FOREIGN p = Run_SpecifyFunc(1306778, 2, 0, 4036230, 0, 0, 0, 0, 0)
+110 FOREIGN q = Run_SpecifyFunc(3050116, 2, 0, 4036324, 0, 0, 0, 0, 0)
+120 FOREIGN c = Run_SpecifyFunc(472806, 1, 0, 4036230, 0, 0, 0, 0, 0)
+130 LOG_PRINT VERIFY c
+140 FOREIGN d = Run_SpecifyFunc(1674172, 1, 0, 4036324, 0, 0, 0, 0, 0)
+150 LOG_PRINT VERIFY d
+160 END
+RUN

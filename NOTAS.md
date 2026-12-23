@@ -2108,3 +2108,415 @@ El disparo durante "Run…" no lo cubre M4S; en estas 26 no hubo ninguno.
   RAW del PhotoVault con `convertir_carpeta.py` (formato `p12_lsb` fijo): los cuatro con color normal y
   derechos, el mismo giro que ya tenían; su entrada de `orientacion.json` lleva `reconvertido`. Los DNG
   viejos quedan en `work/solarizados_viejos/`.
+
+## 2026-12-14 — Video: qué se puede exprimir; kit VBR + VAU (sin probar en la cámara)
+
+**Medido en 27 clips reales** (`PhotoVault/.../101KM531/*.AVI`, 2020–2024): MJPEG 640×480 4:2:0, ~29,97
+cuadros/s, ~12 Mb/s constantes (~49 KB por cuadro), tablas de cuantización de calidad ~84–97: la
+compresión ya es suave. Audio μ-law de 8 bits a 12 kHz, "estéreo" con los dos canales idénticos (ancho
+de banda ~6 kHz): es el límite más audible. Detalle real: horizontal casi hasta Nyquist, **vertical
+cortado en ~0,3 ciclos/px (~290 líneas)**; mancha vertical púrpura del CCD, altas luces recortadas,
+realce y ruido de color visibles.
+
+**Leído en el firmware** (volcado de RAM; cotejado con el firmware de fábrica en `tools/e2e_scripts.py`,
+F26–F30):
+- Sensor en video: el modo del CCD (`0x433d14`) lee 1444×545. Eso explica las ~290 líneas y pone el
+  techo: no hay otra lectura para HD en este modelo.
+- Tamaño por cuadro: `0xdf234` (inicio de la grabación) carga para 640 el literal `0xdf514` = 50.244 B y
+  lo pasa a `0x72684`, que lo guarda en la estructura del compresor (`0x3d98c8` + 0x2c). `0x72350` lo
+  usa como objetivo de cada cuadro si no es 0; el tope por cuadro de VGA es 3<<16 = 196.608 B y el
+  búfer del compresor se reparte en bloques de 1 MB. El cierre del archivo (`0xdfb6c`) usa la copia
+  `0xdfc30`. El campo de bitrate del bloque (`+0x3c` = 0xb80000) sólo cuenta en los modos 1/2 del
+  compresor; la cámara usa el 0 (por tamaño de cuadro).
+- Audio: el bloque del video está en `0x3da72c` (literal de `0xdf210`). Al empezar a grabar se leen la
+  frecuencia (`+0x20`, 12000), los bits (`+0x28`, 8) y el estéreo (`+0x2a`, que la propia grabación
+  pone en 1). La frecuencia va a `0x58524` y de ahí al driver (`0x11ed40`), que la traduce a un índice
+  del códec en `0x11ece8`: 8000, 11025, 12000, 16000, 22050, 44100, 48000 (24000 y 32000 caen en 11025).
+  Con 16 bits el códec pasa a formato lineal (`0x11ed5c`), y la grabación duplica los bytes por
+  segundo (`0xdf3a2`, `0xdf4c2`). La única escritura de la frecuencia por dirección es `0xdfc34`, que
+  la repone desde `0x4c370` (literal `0x4c374` = 12000). Esa constante también la usan las notas de voz.
+- Cabecera AVI: plantilla en `0x430330`; la arma `0x14c928` con el formato fijo (`mov r6,1` en
+  `0x14fcde` → wFormatTag 7, μ-law) sin mirar los bits. En la rama de 16 bits escribe dwSampleSize,
+  nAvgBytesPerSec, nBlockAlign y los bits, pero no dwScale ni dwRate del strh.
+- Búfer de audio: pool `0xb` (307.200 B), 10 bloques de 24 KB (`+0x4c` del driver = 0x6000): a 48 kHz,
+  16 bits y estéreo (192 KB/s) son ~1,25 s de margen.
+- 720p: el camino `VideoHD` existe (código compartido con los modelos HD: 1280×720, 153.600 B por
+  cuadro, AE a 20 cuadros/s, tope de 29 min), pero el pool de cuadros del video (`0x36`, 3.063.808 B,
+  4 cuadros YUV 4:2:0) no alcanza: 720p pide 5.529.600 B y pisaría el pool siguiente. Además saldría de
+  las mismas 545 líneas del sensor. Queda para después, si VBR y VAU salen bien.
+
+**Kit `sd_kit/video/Batch`** (paso 12 de `sd_kit/PASOS.md`), sólo RAM, con guardias y relectura:
+- `VBR`: `0xdf514` y `0xdfc30` de 50.244 a 96.000 B (~23 Mb/s, ~2,9 MB/s). Se eligió para no pasar
+  del caudal con el que trabajan los modelos HD hermanos (153.600 B × 20 ≈ 3,1 MB/s) y quedar por debajo
+  del tope por cuadro con margen 2×.
+- `VAU`: frecuencia a 48.000 en `0x3da74c` y en el literal `0x4c374` (por si `0xdfc34` la repone), bits
+  a 16 en `0x3da754` con poke16 (un poke32 pisaría el estéreo de `+0x2a`).
+- `tools/avi_audio.py` deja el AVI legible: wFormatTag 1 y dwScale, dwRate, dwLength y dwSampleSize del
+  strh coherentes, contando los bloques de audio de todos los RIFF. Sólo cambia esos campos, en una sola
+  escritura. Prueba: `tools/e2e_avi_audio.py` (11 casos, con un clip real de la M531 y un tono de 1 kHz).
+- Lo que no se sabe hasta probar: si la tarjeta aguanta ~3 MB/s sostenidos dentro de la cámara, si el
+  códec graba de verdad a 48 kHz, si los 16 bits salen como PCM con signo little-endian, y cuánto se
+  nota el bitrate: la compresión de fábrica ya era suave.
+
+
+## 2026-12-16 — Calibración con la carta de color: hecha, pero queda como opción (`--matriz carta`)
+
+**Datos.** Carta genérica de 24 parches con la disposición de la ColorChecker pero **colores propios** (no los
+de X-Rite): la tabla «RGB分量数值表» del dorso (sRGB de 8 bits) está en `CARTA` de `tools/calibrar_carta.py`,
+comprobada número a número. Seis RAW M4L en `dump/raw21` (con `SHA256SUMS`), lámpara LED regulable sin otras
+luces, 1/30 s f/3,1 ISO 64–70: 2128 a 2700 K, 2130 y 2131 a 6500 K, 2132 a 4000 K, 2127 y 2129 a 2700 K con
+flash. Ninguna toma quemada.
+
+**Lo que mostró la carta**
+- La tabla no describe la luminosidad de la carta física: el negro 024 mide 13 % del blanco (la tabla, 3,3 %)
+  y los grises claros salen mucho más claros. Ningún modelo simple lo cierra. El ajuste usa sólo tono y
+  saturación (L* forzada a la de la tabla).
+- La tabla es un sRGB «realzado» de la ColorChecker: +14 % de croma (mediana), L* hasta +15, tono 8–11° en 007
+  y 009. Los grises 021 y 022 salen 3–5 % más azules que 019 en las tres luces (y en el iPhone). Los ΔE contra la
+  tabla miden también el error de la tabla: no son exactitud.
+- Neutro de la cámara en los grises: con 2700 K (1, 0,940, 0,311), con 6500 K (0,579, 1, 0,581). Coinciden con
+  sus presets Tungsteno y Luz día (máx |ln| 0,036 y 0,055): la lámpara está donde dice.
+- La toma «de 4000 K» es la mezcla de los dos canales del LED: 2132 = 0,717·2128 + 0,293·2130 (residuo 1,7 %;
+  2131 contra 2130, 1,1 %). Sólo prueba la interpolación entre las dos matrices, no otro espectro. El flash
+  (2129) se aparta 10 %: es el único espectro distinto.
+- `sips` (motor RAW de macOS) **ignora las ForwardMatrix**: revela igual, píxel a píxel, con FM1/FM2
+  cambiadas o en identidad. Usa sólo ColorMatrix y AsShotNeutral.
+- El balance por foto (`neutro_claros_frios`) toma en esta escena la madera del escritorio por blanco:
+  R 1,00 / B 0,35 contra 0,92 / 0,41 de los grises de la carta. Pendiente aparte.
+
+**Ajuste** (`tools/calibrar_carta.py` → `firmware/stock/carta_m531.json`, recuadros en `work/carta/`).
+ForwardMatrix por iluminante (A con 2128, D65 con 2130+2131) con filas que llevan el neutro a D50,
+Levenberg–Marquardt sobre a*, b*. ColorMatrix_i = diag(neutro_i)·inv(FM_i)·Bradford(iluminante_i → D50).
+ΔE2000 medio de tono y saturación, carta / CCM_M531 (con la interpolación de un motor DNG):
+
+| toma | carta | CCM_M531 |
+| --- | --- | --- |
+| 2128 2700 K (ajuste) | 4,32 | 7,34 |
+| 2130 6500 K (ajuste) | 3,36 | 5,38 |
+| 2132 4000 K (fuera, mezcla) | 3,86 | 6,34 |
+| 2127 / 2129 con flash (fuera) | 5,03 / 4,76 | 5,87 / 5,71 |
+
+Con cada parche fuera del ajuste: 4,89 (A) y 3,78 (D65). En `sips`: 3,78 / 6,80 (2132), 4,10 / 7,59 (2128),
+3,54 / 5,90 (2130), 4,63 / 7,22 (2127). Contra los valores de X-Rite y contra la foto del iPhone el orden se
+mantiene (revisión adversaria: X-Rite 3,4–4,4 contra 4,6–5,6; iPhone 2,0–2,4 contra 2,6–3,9).
+
+**Descartado: velo del reflejo como parámetro de estorbo.** Se probó estimar por foto un velo (luz de la lámpara
+reflejada, en fracción del blanco). No está identificado: fijándolo en 0, 0,09 o 0,12 el error casi no cambia
+(4,32 / 4,12 / 4,25 con luz A). En ese rango decide la saturación de la matriz (diagonal G a sRGB de 2,81 a
+1,84), y con flash salía 0,02–0,03 aunque el negro mide igual. Sacar del ajuste los parches con L* ≤ 30 (013 y
+024) tampoco cambia nada (ruido G 4,55 → 4,36): lo que satura la matriz es el croma realzado de toda la tabla.
+
+**Por qué no va por omisión.** Ganancia de ruido (cámara cruda → sRGB lineal, normalizada al blanco), R/G/B:
+con luz A, CCM_M531 1,89 / 2,23 / 5,15 contra carta 2,82 / 4,55 / 8,60; con D65, 3,08 / 1,88 / 2,79 contra
+4,05 / 3,54 / 3,34. En 21 fotos reales (PROGRADE) la carta (versión con velo, menos saturada que la final) queda
+más lejos del JPG de la cámara en 19 (croma mediano 5,60 contra 5,23). Eso solo no prueba nada, porque CCM_M531 se ajustó a esos JPG, pero tampoco hay
+ninguna prueba de mejora en escenas reales. **Criterio para ponerla por omisión:** que gane, con la ganancia
+de ruido acotada, en tomas de la carta con luz de día real (sombra o cielo nublado) y con bombilla
+incandescente o halógena, que no entren en el ajuste. Una vía con principios para el ruido: minimizar
+sesgo² + ruido esperado, con el ruido del sensor medido (no una ridge a gusto).
+
+**Conversor.** `m531raw.py --matriz carta`: DNG con ForwardMatrix1 ≠ ForwardMatrix2 y los neutros de la carta.
+Por omisión (`m531`) nada cambia: la web sigue dando el mismo DNG byte a byte. La web no ofrece la carta.
+
+**Prueba.** `tools/e2e_raw.py` (`carta_motores`; sola con `--carta`): revela en `sips` (y darktable si está)
+las tomas 2132, 2128, 2130 y 2127 con la carta y con CCM_M531, con el neutro de los grises. Exige que la carta
+gane por 0,5 y quede bajo 6. Como `sips` no lee las FM, comprueba además el archivo: leyendo las etiquetas,
+CM_i·Bradford(D50 → iluminante_i)·FM_i = diag(neutro_i), la matriz entera. Comprobar sólo el blanco no alcanza:
+las dos FM llevan (1, 1, 1) al mismo D50, y una FM cambiada de lugar pasaba. Mutantes: FM cambiadas, par
+cambiado de iluminante y CM cambiadas, los tres en rojo en las 4 tomas.
+
+**Revisión adversaria** (un agente aparte, con el código y los datos): encontró lo de `sips`, la mezcla del LED,
+el velo sin identificar, el croma realzado de la tabla y el ruido. Se discutió: aceptado todo salvo que el
+problema estuviera en los parches oscuros (probado, no cambia nada).
+
+**Aparte.** `tools/e2e_web.py`, consola limpia: Chrome avisa «Unrecognized feature: 'interest-cohort'» en la
+cabecera Permissions-Policy (lo demás, 75 de 76, y DNG idéntico byte a byte a Python). No viene de este cambio.
+
+**Decisión del usuario (2026-12-22):** comparó 15 fotos reales reveladas con las dos matrices y prefiere la de siempre
+(`m531`): la de la carta da demasiado grano. `m531` sigue por omisión y `--matriz carta` queda sólo como opción. Para
+volver a proponerla no basta con acertar más los colores: tiene que igualar el grano de `m531`.
+
+## 2026-12-22 — Video: imagen. Qué fija la calidad, VBR confirmado contra los clips, y campo completo (VCF)
+
+Nada de esto corrió en la cámara. LEÍDO = en el código; MEDIDO = en los AVI o fotos reales; INFERIDO = se sigue
+de lo anterior pero no está comprobado.
+
+**1. Control de tamaño (VBR).**
+- LEÍDO. Tras cada cuadro, `0x72828` mueve la escala de cuantización: paso = 20·|objetivo − real| / objetivo
+  (división entera), entre 1 y 255. Las tablas son las estándar de JPEG por escala/100. Cada clip empieza en
+  escala 32. No hay piso de calidad: la escala 1 da tablas de unos. El tope por cuadro es 196.608 B; si se pasa,
+  el mismo cuadro se recomprime (`0x72b5a`).
+- LEÍDO. El objetivo **incluye el audio**: video = objetivo − bytes de audio por cuadro.
+- MEDIDO. Con esa fórmula y 50.244 − 803 B se predice la escala de **22.185 de 22.185** cuadros de los clips.
+- LEÍDO. `0x73414` puede reescribir el objetivo en cada cuadro (51.200 B, o 30.720 con menos de 4 bloques
+  libres) y anularía VBR. Está apagado: el byte `0x3d99a5` vale 0 y la única llamada a su setter pasa 0. Con
+  51.200 sólo se predice el 81,6 % de los cuadros.
+- MEDIDO. De fábrica la escala mediana es 20 (calidad 90); el 21 % de los cuadros está en 30 o más y el 6,6 %
+  ya está en 1.
+- MEDIDO en el Mac, luma, comprimiendo a cada tamaño con las tablas de la cámara:
+
+  | Video por cuadro | Fotos reducidas a VGA | Las mismas con ruido (sigma 4) | Cuadros reales recomprimidos |
+  |---|---|---|---|
+  | 49.440 (fábrica) | 41,4 dB | 35,3 dB | 53,6 dB |
+  | 71.200 | 43,3 | 36,5 | 54,1 |
+  | 95.200 (VBR) | 45,0 | 38,1 | 55,0 |
+  | 127.200 | 47,0 | 40,6 | 55,7 (66 % ya en escala 1) |
+  | 152.800 | 48,4 | 43,0 | 55,9 (98 % ya en escala 1) |
+
+  La última columna subestima la ganancia: su fuente ya venía cuantizada. Las otras dos la aproximan con fotos,
+  que no pasaron por el camino de video.
+- Decisión: **VBR se queda en 96.000**. Gana unos 3 dB; en el lazo simulado con 12 escenas, de +2,2 a +5,2 dB
+  según la escena. A la vista es una mejora discreta, más clara con ruido y follaje. Subir a 128.000 da unos
+  2 dB más por un tercio más de caudal: sólo si la tarjeta sobra.
+- **Caudal pedido: 2.868.240 B/s**, audio incluido (96.000 B cada 33,47 ms). Con VAU es el mismo total.
+- VAU sin VBR quita calidad: el audio pasa de 803 a unos 6.426 B por cuadro y el video baja de 49.441 a unos
+  43.800 (−11 %). VAU conviene siempre con VBR (ahí el video baja de 95.197 a unos 89.600).
+- El búfer del compresor es el pool `0x39`, 30 MB: unos 10 s de margen a este caudal (INFERIDO).
+
+**2. Procesado.**
+- LEÍDO. El video no tiene tablas propias: cada cuadro crudo (1444×545, 1 byte por píxel) pasa por el mismo
+  selector que las fotos (`0x5a97c` → `0x12853c` → `0x1b172c` → `0x1b399c`/`0x1b3930`).
+- LEÍDO. El campo de ISO del trabajo de video queda en 0, así que usa **siempre la banda de ISO ≤ 159**.
+- Consecuencia: **EE0, ya probado en fotos, anula también el realce del video**, con cualquier luz. EET lo
+  incluye, así que con el kit diario puesto el video ya sale sin realce. Cuánto cambia: sin medir (en fotos,
+  la mitad de la energía de alta frecuencia). No hace falta un script nuevo.
+- La misma causa hace que en poca luz el video use la reducción de ruido de ISO bajo. Cambiarla afectaría
+  también a las fotos de ISO ≤ 159; no se propone.
+- La compensación de la mancha vertical («Video HW Smear Comp») ya está encendida (`0x3d9cf5` = 1).
+- El submuestreo 4:2:0 viene del formato de los cuadros en memoria; no se cambia por datos.
+- Curva de tonos y saturación de video: no las seguí hasta el final.
+
+**3. Detalle vertical.**
+- LEÍDO. Los 9 programas del CCD leen como mucho 545–551 líneas por campo. Existe otro («VISTA», `0x43f240`):
+  4320 px de ancho y 544 líneas, a unos 13 cuadros/s con el mismo reloj (INFERIDO). Corrige «no hay otra lectura»
+  de la entrada del 14: la hay, pero no da más líneas.
+- LEÍDO. No hay desentrelazado. De las 545 líneas se recortan 512 y se **amplían** a 544; el cuadro grabado es la
+  ventana central de 640×480. Quedan **452 líneas del sensor en 480**. El resto es el margen de 32 px por lado
+  del estabilizador digital, que está encendido (`0x3d9686` = 1). Con el filtro Bayer eso cuadra con el detalle
+  de ~290 líneas (INFERIDO).
+- `VCF` (nuevo) apaga el estabilizador (`0x3d9686` → 0) y pone los márgenes en 0 (`0x3d96e4` → 0). Quedan
+  1356×512 px del sensor en 640×480: **13 % más de campo** a lo ancho y a lo alto, sin ampliación. El objeto
+  no gana detalle si la cámara no se mueve; sí un 13 % si se reencuadra más cerca.
+- Costo: sin estabilizador, a pulso tiembla más. Es para trípode o apoyo.
+- Las guardias de VCF salen de la RAM volcada: esas variables están fuera del código de fábrica del repo.
+
+**4. Exposición.** LEÍDO: el video fija mínimo y máximo en 30,00 cuadros/s (`0x4c3c0` y `0x4c3c8` devuelven el
+mismo literal, 3000), así que el obturador no pasa de 1/30 s. Ese literal lo comparten otros modos y bajar a 15
+sólo daría 1 EV a cambio de movimiento a saltos. Descartado. Los límites de ISO del video vienen de la calibración
+y no los pude leer.
+
+**5. 720p: no.** Los cuadros piden 5.529.600 B (6.322.176 con márgenes) y el pool `0x36` tiene 3.063.808. El búfer
+de 30 MB podría ceder sitio, pero no compensa: saldrían 512 líneas ampliadas a 720 y, por la fórmula de recorte
+(`0x128410`), el campo 4:3 estirado a 16:9 (INFERIDO). El ancho sí ganaría detalle. Tampoco se sabe si el
+procesador llega. Un tamaño intermedio no existe: el código sólo distingue 320, 640 y 1280.
+
+**Prueba:** `tools/e2e_video_imagen.py`, 15/15 (`work/e2e_video_imagen`: `informe.json`, `hoja.png`).
+
+**Prueba de VCF en la cámara:** paso 14 de `sd_kit/PASOS.md`.
+
+## 2026-12-22 — Video: audio, escritura en la SD y cierre del clip; scripts PCM y BUF (sin probar en la cámara)
+
+Etiquetas: LEÍDO (código, con dirección), MEDIDO (archivos reales), EMULADO (el código de la cámara corriendo
+en el emulador de Ghidra sobre el volcado de RAM), INFERIDO, SIN SABER (hasta probar en la cámara).
+Nada de esto corrió en la cámara. En el emulador el codificador JPEG, el micrófono y la tarjeta son simulados:
+no dice nada de la velocidad real de la SD ni de cómo suena el códec.
+
+**1. Escritura sostenida**
+- LEÍDO/EMULADO: los cuadros van a una cola de 19 bloques de 1 MB (reserva de 0x1e00000 B, menos 0x980000 B
+  apartados para el índice en `0x14c728`). `0x14f97c` escribe cada bloque de 1 MB de una vez; `0x12dd54` lo
+  manda con CMD25 y DMA, y `0x197e5c` junta clústeres contiguos en una sola orden. La FAT no se escribe en cada
+  bloque. No hay nada que ganar cambiando el tamaño de escritura.
+- LEÍDO: bus de 4 bits en High Speed, tope teórico 25 MB/s. El límite es la tarjeta.
+- LEÍDO/EMULADO: si la tarjeta se atrasa no se descartan cuadros ni se cuelga: al llenarse la cola la grabación
+  se detiene sola (aviso 0x1b, código 0x800101 en la emulación), vacía lo pendiente y cierra bien. Con la
+  tarjeta parada aguanta 198 cuadros (6,6 s) a 96.000 B por cuadro; el clip resultante se abre y suena.
+- `0x5cc70` reintenta 3 veces. Si aun así la SD devuelve error, el archivo queda sin cabecera (LEÍDO).
+- MEDIDO: los clips de fábrica sólo prueban ~1,5 MB/s. Por las fechas de los RAW (21.150.720 B, resolución de
+  2 s), al menos 2,6 MB/s en las dos tarjetas; probablemente 4 o más en la PROGRADE.
+- **Máximo recomendado: 2.880.000 B/s en total, audio incluido (96.000 B por cuadro). INFERIDO.** Para una
+  tarjeta lenta, 80.000 B (2,4 MB/s). 128.000 B (~3,84 MB/s) no tiene respaldo: sólo después de que un clip de
+  96.000 B llegue entero a los 2 GB en la cámara.
+- Tramo de más riesgo: después de 1 GB. Ahí empieza un segundo RIFF y las escrituras dejan de caer en el borde
+  de un clúster (INFERIDO: ~6 % más de trabajo). El clip B de 1 minuto no lo prueba.
+
+**BUF.srt (nuevo)**
+Baja la reserva del índice de 9,5 a 2 MB (`0x14c752`: 152 → 32). La cola pasa de 19 a 27 bloques.
+- EMULADO: con la tarjeta parada aguanta 9,5 s en vez de 6,6 (+44 %). No sube el caudal sostenido: sólo
+  absorbe pausas más largas. Si la tarjeta es más lenta que el video, retrasa el corte y nada más.
+- LEÍDO: el índice usa 1.638.460 B fijos; quedan 458.692 libres. Los 27 descriptores (12 B cada uno) caben en
+  el hueco de 360 B entre `0x49607c` y `0x4961e4` (entran 30).
+- EMULADO: en un clip hasta el tope de 2 GB nadie tocó esos 458.692 B, y en uno corto los trozos salen iguales.
+- Riesgo: medio. Es un parche de código y necesita el desalojo de caché.
+
+**2. VAU**
+- Correcto como está. LEÍDO: 48.000 Hz es un índice válido del códec (8); 16 bits elige formato lineal.
+  EMULADO: 192.000 B/s, little-endian, dos canales iguales, sin huecos y con la duración del video.
+- SIN SABER: que el códec físico entregue 48 kHz limpios.
+- **VAU sin VBR le quita ~11–13 % de datos a la imagen**: el objetivo del cuadro incluye el audio (`0x724a6`;
+  EMULADO: 96.000 → 89.600 de video y ~6.400 de audio). Conviene usarlos juntos.
+- Mono: posible (literal `0xdf510`), ahorra 96 KB/s, +3,6 % para la imagen. No compensa el riesgo. Una
+  frecuencia menor, tampoco.
+- Ganancia: el control automático (`0x58628`, `0x1aa354`) ya está en el máximo del hardware (0x1f), con objetivo
+  −6 dB y la puerta de ruido al mínimo. Paso alto y reducción de ruido: registros sin significado conocido;
+  descartados.
+
+**3. Límites del clip**
+- LEÍDO: capacidad = mín(espacio libre, 0x7fffffff) − 0x105000, sobre bytes reales (`0x72ebc`).
+- EMULADO, tope de 2 GB con VBR y VAU: se detiene solo en el cuadro 22.352 (**12 min 26 s**), con dos RIFF y
+  cierre correcto; ffmpeg y QuickTime lo leen entero y el tono sigue continuo en el cambio de RIFF y al final.
+- El archivo mide 2.148.433.268 B, algo más de 2^31: el relleno del cambio de RIFF y los índices no entran en
+  la cuenta. No es nuevo: EMULADO de fábrica da 2.148.620.812 B. LEÍDO: el sistema de archivos usa
+  posiciones sin signo (`0x197e5c`, `0x29771a`). SIN SABER: si la cámara reproduce un clip así.
+- El límite de tiempo no manda a este caudal: se llega antes al de tamaño.
+
+**4. Cabecera PCM desde la cámara: PCM.srt (nuevo)**
+- Cambia wFormatTag a 1 (`0x14c95a`: `mov_s r0,7` → `mov_s r0,1`) y dwRate a 48.000 en la plantilla
+  (`0x43058c`: 991.040 → 48.000; dwScale ya es 1).
+- EMULADO: ffprobe dice `pcm_s16le` 48.000 Hz y QuickTime lo abre con la duración del video, sin pasar por el
+  Mac. ffmpeg avisa "sample size (2) != block align (4)": inofensivo; `avi_audio.py` lo corrige si se pasa.
+- Va después de VAU: si los bits no son 16, no escribe nada (EMULADO: el clip sale idéntico al de fábrica).
+- La guardia de `0x43058c` sale del volcado de RAM, no del código de fábrica. Un clip de 8 bits grabado antes en
+  la sesión cambia la plantilla y el script se detiene sin escribir.
+- Riesgo: bajo o medio. Si la caché conserva la instrucción vieja, el clip sale como con VAU solo y
+  `avi_audio.py` lo arregla.
+
+PCM y BUF corrieron junto a VBR y VAU en el intérprete de fábrica (emulador de KIT): todos los `VERIFY`
+esperados y 28.656 B de montículo. Líneas de 159 caracteres como máximo. Ese mismo emulador confirmó el límite:
+el VAU anterior, con un REM de 266, da "IO buffer too small" y no escribe nada.
+
+**5. tools/avi_audio.py**
+- **Fallo de la versión actual: rechaza todos los clips de VAU de menos de 1 GB.** La cámara deja tras el RIFF un
+  `JUNK` que declara ~1 GB (MEDIDO en los 27 clips reales) y la herramienta sale con error, sin tocar el
+  archivo. Su prueba no lo veía porque usa un AVI hecho con ffmpeg.
+- La nueva acepta esa cola, distingue copia incompleta y clip sin cerrar, y saca el total de audio del índice sólo
+  si éste explica cada byte del `movi`; si no, recorre los trozos. Comprueba que el archivo no cambió, escribe una
+  vez, hace fsync y relee.
+- MEDIDO, clip de 2 GB (mediana de 5, copia nueva cada vez): 3,67 s → 0,03 s. Ya arreglado: 0,02 s en ambas.
+- Descartado, varios archivos a la vez: 12 clips de 2 GB tardan 0,19 s en serie y 0,09 s con 4 procesos.
+
+**6. Prueba**
+`tools/e2e_video_emulado.py` (modos de falla en su cabecera) usa `tools/ghidra_scripts/EmuVideo.java`, `ghidra_proj`
+y los `.srt` de `sd_kit/video/Batch`. 15/15 con el clip de 2 GB; `e2e_avi_audio.py` 11/11 con la herramienta nueva;
+listas y verificador en `tools/e2e_scripts.py`.
+Controles: con PCM.srt alterado fallan 4 casos; con BUF en 16 (índice sin sitio) la emulación se detiene con error.
+
+**7. Fe de erratas (2026-12-14)**
+- "10 bloques de 24 KB" es de las notas de voz. En video el anillo es de 0x40980 B (~1,4 s a 192 KB/s).
+
+**8. Orden de prueba:** pasos 12 y 14 de `sd_kit/PASOS.md`.
+
+## 2026-12-22 — Kit de arranque rápido (KIT1–KIT3) y kit único con video (KITV): sin probar en la cámara
+
+Etiquetas: **LEÍDO** en el código de fábrica (con dirección), **EMULADO** (el código de fábrica corriendo en
+el emulador de Ghidra), **MEDIDO** en archivos de la cámara, **INFERIDO**, **SIN SABER**.
+
+### En qué se va "Run…"
+- LEÍDO: hay 5 s fijos antes de la primera línea: 2 s de "Script Loading..." (`0x541d8`) y 3 s de "Run..."
+  (`0x541dc`). Sólo los salta un gancho en RAM (`[0x3d9218]`) que en un arranque normal no se puede poner a
+  tiempo. Ningún kit los acorta.
+- EMULADO: el intérprete (`0x1078d8`) ejecuta el kit actual entero en 5,4 millones de instrucciones, sin
+  esperas. En un ARC700 son centésimas de segundo (INFERIDO: no se conoce el reloj exacto). El resto es tarjeta.
+- LEÍDO: cada `LOG_PRINT` escribe su sector al momento (`0x297d64`) y cada cierre vacía FAT y directorio.
+  Cada script cuesta además crear, cerrar y reabrir su `.LOG`, buscar un `.pat` que no existe y cuatro
+  escrituras. Las REM y las líneas sin LOG casi no cuestan.
+- MEDIDO: de `M4L.LOG` a `EETV.LOG` pasan 2 s en la PROGRADE y 6–8 s en la tarjeta vieja (hora FAT, pasos de 2 s).
+- El emulador reproduce los siete `.LOG` que escribió la cámara y su máximo de montículo (41.536 B).
+
+### Qué cambia
+
+| Script | Hace | `.LOG` esperado |
+|---|---|---|
+| `KIT1` | M4S + M4L: ranura única, vista, SaveCFA, curva, desalojo y modo 4 | `4` |
+| `KIT2` | EET: 11 guardias, 11 escrituras, 4 relecturas | `4472856` |
+| `KIT3` | M4Q + M4W, y las 7 relecturas de EET que faltan (sustituye a EETV) | `4472856` |
+| `KITV` | VBR + VAU, los dos o ninguno | `16` |
+
+| Operaciones de tarjeta y coste (EMULADO) | Kit actual | KIT1–3 | KIT1–3 + KITV |
+|---|---|---|---|
+| Scripts | 6 | 3 | 4 |
+| Crear, abrir, cerrar y escribir en la tarjeta | 103 | 41 | 53 |
+| de ellas, escrituras | 57 | 16 | 21 |
+| `LOG_PRINT` | 32 | 3 | 4 |
+| Operaciones de tarjeta hasta el modo 4 | 9 | 5 | 5 |
+| Operaciones de tarjeta hasta modo 4 **y** ranura única | 57 | 5 | 5 |
+| Instrucciones de CPU (millones) | 5,4 | 4,2 | 5,1 |
+| Máximo de montículo (tope 131.072 B) | 41.536 | 43.504 | 43.504 |
+
+- RAM final de KIT1–3: idéntica byte a byte a la del kit actual (33 bytes; aparte, variables del intérprete).
+- El modo 4 se pone casi en el mismo punto que antes. Lo que se adelanta es la ranura única: en el kit actual
+  es el cuarto script; ahora está puesta **antes** del modo 4. Ya no hay un rato en modo 4 con dos ranuras.
+- **Segundos, sólo estimación:** si el tiempo es proporcional a las operaciones de tarjeta, los 2–4 s del kit
+  en la PROGRADE quedarían en 1–2 s; con los 5 s fijos, de 7–9 s a 6–7 s. No está medido.
+
+### Protecciones
+- Se conservan todas las guardias de fábrica, las 8 lecturas de desalojo de cada parche de código (las mismas
+  direcciones) y la relectura de cada escritura. Las guardias van antes de la primera escritura de cada script.
+- Se quita sólo el LOG de los valores correctos: el `.LOG` lleva el valor que falló o, al final, uno solo.
+- Estado si algo falla (EMULADO, cada palabra alterada una a una y cada escritura perdida una a una):
+  - Falla KIT1: modo 0 de fábrica, RAW de 8 bits y JPG normal. KIT3 lo ve y no escribe.
+  - Falla KIT2: queda el realce de fábrica; lo demás se aplica.
+  - Falla KIT3: captura correcta; sólo la revisión en pantalla sale mal.
+  - Falla KITV: video de fábrica; las fotos no cambian.
+
+### Disparo durante "Run…" (2081 y 2088)
+- LEÍDO: toda foto lee el modo con un reparto de ranuras activo, y `[0x3dbde4]` (S+0x18) es 0 sólo si no hay
+  ninguno. Es el indicador que quedó pendiente en la sección de fotos dañadas.
+- `KIT1` lo mira justo antes de cambiar la curva y el modo. Si no es 0, espera 2, 3 y 4 s y vuelve a mirar.
+- LEÍDO: el script corre con prioridad 13 y la interfaz que atiende el disparador con 18. Entre la mirada y el
+  modo 4 no hay LOG, tarjeta ni espera (EMULADO), así que la interfaz no puede empezar una foto en medio.
+- Si a los 9 s sigue activo, se rinde en modo 0, con `KIT1.LOG` = `1` y `KIT3.LOG` = `0`. **Puede pasar con sólo tocar
+  el disparador**: ese reparto puede durar hasta la primera foto. La sesión sale con JPG buenos y RAW de
+  8 bits (14,1 MB) hasta apagar y encender.
+- La regla de no tocar nada hasta que desaparezca "Run…" sigue. Lo que cambia es la consecuencia: antes un JPG roto,
+  ahora una foto o una sesión de 8 bits.
+- `SYSTEM delay_us` nunca corrió en la cámara. Sólo se ejecuta si hay una captura en curso.
+- Descartado bloquear las teclas (`KeyEventDisable`): no hace falta y puede perder el evento de soltar.
+
+### Tiempo entre fotos: nada que acortar sólo con RAM
+- MEDIDO en la PROGRADE: disparo→RAW 4 s de mediana (3–5), disparo→JPG 7 s (6–13); igual con M4S (n = 50).
+  Los 8–12 s de las notas son de la tarjeta vieja.
+- LEÍDO: la captura guarda los 21 MB del RAW (`0x1b066c`) antes de pasar la ranura a revelar (`0x12b6c8`).
+  Va en serie en el código. Acortarlo pide reordenar código o achicar el RAW, y solaparlo es lo que dañaba los JPG.
+- Queda lo del menú: Quickview y Blur Warning en Off (ya está en PASOS). Cuánto ahorra: SIN SABER.
+
+### Foto y video en un solo kit: sí, con una condición
+- VBR y VAU no comparten ninguna dirección con el kit de fotos; el resultado es el mismo en cualquier orden (EMULADO).
+- EET cubre el video: `0x12853c` → `0x1b172c` → `0x1b399c` usa las mismas bandas (LEÍDO).
+- El video arranca el sensor sin mirar el modo de captura (`0x17ac50(0)`, LEÍDO), así que grabar en modo 4
+  debería dar lo mismo que en modo 0 (INFERIDO; sin probar).
+- En el módulo del grabador (`0xdeec8`–`0xdfc34`) nada vuelve a escribir los bits de audio (LEÍDO).
+- **Con KITV no grabar ni reproducir notas de voz**: comparten el literal `0x4c374`.
+- `unico/` no es el kit por omisión hasta que el paso 12 salga bien por separado.
+- VCF (estabilizador), PCM y BUF quedan fuera; el kit funciona sin ellos. PCM y BUF van detrás de `KITV` si se añaden:
+  la guardia de PCM (bits = 16) es lo que deja KITV, y sus tres direcciones no coinciden con ninguna de los kits.
+  BUF sólo reparte de otra forma la reserva que el video ya toma para sí, y el sistema rechaza tomar una memoria que solape
+  la de una foto en curso (`0x1559b4`): no veo choque con M4L, M4Q, M4W ni M4S (INFERIDO; no los he corrido con KITV).
+- Si cambian VBR o VAU: editar `VIDEO` en `tools/genkit.py` y volver a generar.
+
+### Fallo encontrado: el largo de línea
+- EMULADO: el intérprete acepta líneas de 249 caracteres; con 250 da "Error: IO buffer too small". LEÍDO: ese
+  error acaba en `0x4b4e0`, que para la CPU. El `VAU.srt` anterior tenía una REM de 266. Ya está corregido en el repo.
+- `tools/check_scripts.py` no lo miraba: ahora rechaza las líneas de más de 249.
+
+### Precisión de las guardias
+- EMULADO: `IF v == N` compara en coma flotante de 32 bits. Por encima de 16.777.216 deja pasar diferencias de 1 o 2
+  (34856962 pasa por 34856960). PEEK, POKE y LOG son exactos.
+- Sólo afecta a dos guardias, base y fin del pool 8, y el M4S actual tiene la misma holgura. No cambia su utilidad:
+  distinguen otro firmware. Regla para scripts nuevos: no releer con `==` un valor escrito mayor que ese tope.
+
+### Correcciones a estas notas
+- "8 s de Run…" depende de la tarjeta; 5 s son fijos.
+- "Durante Script / Run… no hay captura en curso" es falso si se dispara: la interfaz atiende el botón.
+
+### Descartado
+- Fundir todo en un script: hacen falta 77 variables y sólo hay 26 letras sin reasignar.
+- Vaciar la caché con `0x24e140` en vez de las 8 lecturas: ahorra líneas, no tarjeta, y nunca corrió.
+- Quitar las guardias o las relecturas: apenas cuestan sin LOG.
+
+### Prueba en la cámara
+Paso 13 de `sd_kit/PASOS.md`.
+
+### La prueba automática
+`tools/e2e_kit.py` corre los kits enteros en el intérprete de fábrica emulado. Modos de falla en su
+cabecera, detalle en `work/e2e_kit/reporte.json`. 24/24 casos, 66 corridas; unos 4 minutos con 3 emuladores a la vez. La tarjeta está simulada: no mide segundos, no
+prueba la caché de instrucciones ni el reparto real entre tareas.

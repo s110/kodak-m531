@@ -1,0 +1,18 @@
+10 REM BUF EXPERIMENTAL: cola de escritura del video de 27 MB en vez de 19 (la reserva del indice baja de 9,5 a 2 MB; usa 1,6): antes del primer clip: solo RAM
+20 FOREIGN a = Run_SpecifyFunc(472806, 1, 0, 1361746, 0, 0, 0, 0, 0)
+30 LOG_PRINT VERIFY a
+40 IF a == 152 THEN 60
+50 END
+60 FOREIGN b = Run_SpecifyFunc(1306778, 2, 0, 1361746, 32, 0, 0, 0, 0)
+70 FOREIGN c = Run_SpecifyFunc(472806, 1, 0, 1361746, 0, 0, 0, 0, 0)
+80 LOG_PRINT VERIFY c
+90 FOREIGN d = Run_SpecifyFunc(1674172, 1, 0, 1427280, 0, 0, 0, 0, 0)
+100 FOREIGN e = Run_SpecifyFunc(1674172, 1, 0, 1492816, 0, 0, 0, 0, 0)
+110 FOREIGN f = Run_SpecifyFunc(1674172, 1, 0, 1558352, 0, 0, 0, 0, 0)
+120 FOREIGN g = Run_SpecifyFunc(1674172, 1, 0, 1623888, 0, 0, 0, 0, 0)
+130 FOREIGN h = Run_SpecifyFunc(1674172, 1, 0, 1689424, 0, 0, 0, 0, 0)
+140 FOREIGN i = Run_SpecifyFunc(1674172, 1, 0, 1754960, 0, 0, 0, 0, 0)
+150 FOREIGN j = Run_SpecifyFunc(1674172, 1, 0, 1820496, 0, 0, 0, 0, 0)
+160 FOREIGN k = Run_SpecifyFunc(1674172, 1, 0, 1886032, 0, 0, 0, 0, 0)
+170 END
+RUN
