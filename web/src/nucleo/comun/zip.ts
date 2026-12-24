@@ -9,20 +9,28 @@ export const LIMITE_ZIP = 1900 * 1024 * 1024;
 const MAX_ENTRADAS = 65535;
 const MAX_32 = 0xffffffff;
 
-const TABLA = (() => {
-  const t = new Uint32Array(256);
+// Ocho tablas de 256: la k-ésima da el CRC de un byte seguido de k ceros, y así se avanza de 8 en 8 bytes.
+const TABLAS = (() => {
+  const t = new Uint32Array(8 * 256);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     t[n] = c >>> 0;
   }
+  for (let i = 256; i < t.length; i++) t[i] = t[t[i - 256]! & 255]! ^ (t[i - 256]! >>> 8);
   return t;
 })();
 
 /** CRC-32 (el de ZIP). Se puede encadenar: crc32(b2, crc32(b1)). */
 export function crc32(bytes: Uint8Array, crc = 0): number {
-  let c = ~crc;
-  for (let i = 0; i < bytes.length; i++) c = TABLA[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  const T = TABLAS, b = bytes, n = b.length, fin8 = n - n % 8;
+  let c = ~crc, i = 0;
+  for (; i < fin8; i += 8) {
+    c ^= b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24;
+    c = T[1792 + (c & 255)] ^ T[1536 + (c >>> 8 & 255)] ^ T[1280 + (c >>> 16 & 255)] ^ T[1024 + (c >>> 24)] ^
+      T[768 + b[i + 4]] ^ T[512 + b[i + 5]] ^ T[256 + b[i + 6]] ^ T[b[i + 7]];
+  }
+  for (; i < n; i++) c = T[(c ^ b[i]) & 255] ^ (c >>> 8);
   return ~c >>> 0;
 }
 

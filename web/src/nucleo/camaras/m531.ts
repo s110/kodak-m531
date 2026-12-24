@@ -83,7 +83,8 @@ const m531: PerfilCamara<InfoConvertida> = {
       software: 'm531raw.py', cm1, cm2, fm, iluminante1: 17, iluminante2: 21,    // A y D65
     });
     let jpgSalida = null;
-    if (jpg && jpg.length > 10_000 && jpgEntero(jpg)) {
+    // si el balance salió del JPG, ya se decodificó entero
+    if (jpg && jpg.length > 10_000 && (info.balance === 'jpg' || jpgEntero(jpg))) {
       jpgSalida = jpg.slice();
       orientar_jpg(jpgSalida, info.giro);
     }
