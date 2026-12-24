@@ -86,7 +86,7 @@ navegador:
 - Una foto con la etiqueta naranja **¿orientación?** es una que no quedó clara (también las que convirtió el
   agente o `./importar`): sale con el giro más probable; si está mal, gírala, y si está bien no hay que hacer nada.
 - En cada foto: ↺ ↻ giran DNG y JPG (sólo cambia la etiqueta, sin recomprimir); el tercer botón la abre en
-  Vista Previa; clic en la foto la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
+  Vista Previa; clic en la foto (o Tab hasta ella e Intro) la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
 - **Abrir carpeta** / **Abrir en darktable**: la carpeta del día.
 
 Sólo escucha en el propio Mac (127.0.0.1) con un token por sesión, nunca escribe en la SD y se cierra sola
