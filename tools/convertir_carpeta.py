@@ -9,7 +9,8 @@ uso: .venv/bin/python tools/convertir_carpeta.py CARPETA_ORIGEN CARPETA_DESTINO 
   del contenido de la foto (tools/orientacion.py; sólo cambia la etiqueta). Las dudosas se listan al final
   y quedan en orientacion.json.
 Para el uso diario con la SD está ./importar (tools/importar_sd.py), que además copia y verifica.
-- Deja un resumen.json con formato, balance y errores por archivo.
+- Deja un resumen.json con formato, balance y errores por archivo; al repetir conserva lo de las que ya estaban hechas.
+  Código de salida 1 si alguna no se pudo convertir.
 No escribe nada en la carpeta de origen.
 """
 import contextlib
@@ -35,7 +36,12 @@ def main():
     origen, destino = args
     os.makedirs(destino, exist_ok=True)
     importar_sd.limpiar_parciales(destino)
-    resumen, notas = [], {}
+    try:
+        with open(os.path.join(destino, 'resumen.json'), encoding='utf-8') as f:
+            previo = {x['raw']: x for x in json.load(f) if x['estado'] == 'ok'}
+    except (OSError, ValueError, KeyError, TypeError):
+        previo = {}
+    resumen, notas, hechos, ya = dict(previo), {}, 0, 0
     raws = sorted(f for f in os.listdir(origen) if re.fullmatch(r'\d{3}O\d{4}\.RAW', f, re.I))
     for f in raws:
         num = f[4:8]
@@ -43,8 +49,8 @@ def main():
         jpg = os.path.join(origen, f'{f[:3]}_{num}.JPG')
         item = dict(raw=f)
         if os.path.exists(dng) and not sobrescribir:
-            item.update(estado='ya existía')
-            resumen.append(item)
+            resumen.setdefault(f, dict(raw=f, estado='ya existía'))
+            ya += 1
             continue
         copia = None
         if os.path.exists(jpg) and os.path.getsize(jpg) > 10_000:
@@ -61,6 +67,7 @@ def main():
                 m531raw.poner_orientacion(copia, m531raw._ETIQUETA_GIRO[d['giro']])
                 notas[f'{f[:3]}_{num}'] = orientacion.resumen_decision(d)
         else:
+            hechos += 1
             info = json.loads(p.stdout)
             if copia:
                 m531raw.orientar(copia, info['giro'])    # el JPG, igual que su DNG
@@ -71,16 +78,18 @@ def main():
             item.update(estado='ok', formato=f"{info['packing']} {info['ancho']}x{info['alto']}",
                         cfa=info['cfa'], balance=info.get('balance'), neutro=info.get('neutro'),
                         blanco=info.get('blanco'))
-        resumen.append(item)
-        print(item['estado'].ljust(10), f, item.get('formato', ''), item.get('error', ''))
-    json.dump(resumen, open(os.path.join(destino, 'resumen.json'), 'w'), indent=1, ensure_ascii=False)
+        resumen[f] = item
+        print(item['estado'].ljust(10), f, item.get('formato', ''), item.get('error', ''), flush=True)
+    importar_sd.escribir_entero(os.path.join(destino, 'resumen.json'),
+                                json.dumps(sorted(resumen.values(), key=lambda x: x['raw']), indent=1, ensure_ascii=False))
     orientacion.anotar(destino, notas)
     dudosas = orientacion.dudosas(notas)
     if dudosas:
         print(f'orientación en duda ({len(dudosas)}; salen con el giro más probable): ' + ', '.join(d[4:] for d in dudosas))
-    ok = sum(1 for x in resumen if x['estado'] == 'ok')
-    print(f'{ok} convertidos, {len(resumen) - ok} sin convertir; resumen en {destino}/resumen.json')
+    errores = len(raws) - hechos - ya
+    print(f'{hechos} convertidos, {ya} ya estaban, {errores} con error; resumen en {destino}/resumen.json')
+    return 1 if errores else 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

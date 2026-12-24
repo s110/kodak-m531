@@ -133,6 +133,9 @@ def revisar_main(b, inf):
     if b[:4] != b'RHIR':
         inf.error(n, 'no empieza por RHIR')
         return
+    if len(b) < 0xa0:
+        inf.error(n, f'{len(b)} B: está cortado, no llega ni a la cabecera (0xA0 B)')
+        return
     cab = open(os.path.join(STOCK, 'header_first_0xa0.bin'), 'rb').read()
     if b[:len(cab)] == cab:
         inf.ok(n, 'cabecera RHIR idéntica a la leída en la RAM (0xA0 B)')
