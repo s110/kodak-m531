@@ -21,7 +21,6 @@ import hashlib
 import http.server
 import io
 import json
-import multiprocessing
 import os
 import re
 import secrets
@@ -46,6 +45,7 @@ import orientacion  # noqa: E402
 ESTADO = os.path.expanduser('~/Library/Caches/m531_conversor.json')
 RE_ARCHIVO = re.compile(r'(\d{3})([Ob_])(\d{4})\.(RAW|JPG)', re.I)
 MAX_SUBIDA = 64 << 20
+OBREROS = 3                         # conversiones a la vez: las que pide la página
 INACTIVO = 600                      # s sin peticiones → se cierra
 _TAG_A_GIRO = {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}
 
@@ -135,15 +135,12 @@ class Conversor:
         self.token = secrets.token_urlsafe(24)
         self.entrada = tempfile.mkdtemp(prefix='m531_entrada_')     # una subcarpeta por lote (una foto soltada)
         self.cache = tempfile.mkdtemp(prefix='m531_vistas_')
-        self.pool = self._nuevo_pool()
+        self.pool = importar_sd.grupo_de_procesos(OBREROS)
         self.ultimo = time.monotonic()
         self.cerrojo = threading.Lock()
+        self.vistas = threading.Semaphore(2)            # sips ocupa unos 550 MB por foto: miniaturas de a dos
         self.por_foto = {}                              # 101_2031 → cerrojo: convertir y girar, de una en una
         self.imp = dict(corriendo=False, lineas=[], dngs=[], codigo=None)
-
-    @staticmethod
-    def _nuevo_pool():
-        return cf.ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 2), mp_context=multiprocessing.get_context('spawn'))
 
     def _en_pool(self, *args):
         """convertir_uno en otro proceso. Si uno muere (memoria), el grupo entero queda inservible: se repone."""
@@ -154,7 +151,7 @@ class Conversor:
             except cf.process.BrokenProcessPool:
                 with self.cerrojo:
                     if self.pool is pool:
-                        self.pool = self._nuevo_pool()
+                        self.pool = importar_sd.grupo_de_procesos(OBREROS)
                 if ultimo:
                     return dict(ok=False, error='el proceso que convertía se cerró (puede faltar memoria)')
 
@@ -254,7 +251,11 @@ class Conversor:
             etq = orientacion.leer_etiqueta(ruta)
         clave = hashlib.sha1(f'{ruta}|{st.st_mtime_ns}|{st.st_size}|{etq}|{tam}'.encode()).hexdigest()
         out = os.path.join(self.cache, clave + '.jpg')
-        if not os.path.exists(out):
+        # la del visor no hace cola detrás de las miniaturas
+        with self.vistas if tam == 900 else contextlib.nullcontext():
+            if os.path.exists(out):
+                with open(out, 'rb') as f:
+                    return f.read()
             tmp = f'{out}.{threading.get_ident()}.jpg'       # la misma vista puede pedirse dos veces a la vez
             p = subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '82', '-Z', str(tam),
                                 ruta, '--out', tmp], capture_output=True)

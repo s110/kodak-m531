@@ -154,7 +154,8 @@ que el siguiente arranque sabe leer. Las pruebas son `tools/e2e_conversor.py`, `
 |---|---|---|
 | Lote subido (una foto soltada) | `subiendo → convirtiendo → borrado` | carpeta propia por lote: un RAW sólo se junta con el JPG que se soltó con él |
 | Foto convertida | `convertir` y `girar` de una en una | cerrojo por nombre de foto |
-| Procesos de conversión | `sano → roto → repuesto` | si uno muere, el grupo se repone y la foto se intenta otra vez |
+| Procesos de conversión | `sano → roto → repuesto` | si uno muere, el grupo se repone y la foto se intenta otra vez; si muere el conversor, se van con él (también los del agente y los de `./importar`) |
+| Vista previa de una tarjeta | `sin pedir → pedida → pintada` | se pide cuando la tarjeta está a la vista; miniaturas de a dos, la del visor no espera |
 | Importación (`imp`) | `reposo → corriendo → terminada(código)` | sale de `corriendo` pase lo que pase; mientras tanto no se expulsa la SD |
 | Instancia (`ESTADO`: puerto, token, pid) | `no hay → corriendo → cerrada` | un archivo viejo se detecta porque la petición falla |
 
@@ -165,7 +166,8 @@ una importación, la sigue.
 **`tools/importar_sd.py`**, por carpeta de copias
 - `copiando → por convertir → lista`. Las dos primeras llevan `.por_convertir`; se quita cuando cada RAW tiene su DNG
   o es ilegible. La importación siguiente anota las copias que falten en `SHA256SUMS` y hace los DNG de toda carpeta
-  con la marca, sea del día que sea.
+  con la marca, sea del día que sea. Convierte de a dos, cada RAW en otro proceso; los nombres y las notas los pone
+  siempre el principal, en orden.
 - Una importación a la vez (`flock` sobre la carpeta de copias).
 
 **`tools/auto_vault.py`**, por RAW del vault

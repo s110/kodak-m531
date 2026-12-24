@@ -9,7 +9,7 @@ Qué hace, en orden:
   1. Lee "/Volumes/NO NAME/DCIM/101KM531" (RAW y JPG) y los .LOG de la carpeta Batch de la SD.
   2. Copia lo que no estaba ya importado a <copias>/<fecha>/ y verifica cada copia con SHA-256
      (lo leído de la SD contra lo releído del disco). Deja SHA256SUMS en la carpeta.
-  3. Convierte cada RAW a DNG en <destino>/<fecha>/, con su JPG al lado. La orientación de los dos sale
+  3. Convierte cada RAW a DNG en <destino>/<fecha>/, dos a la vez, con su JPG al lado. La orientación de los dos sale
      del contenido de la foto (tools/orientacion.py): sólo cambia la etiqueta, no los píxeles.
   4. Imprime un resumen, con las fotos cuya orientación quedó en duda (también en orientacion.json, que
      el conversor usa para señalarlas). Código de salida 1 si algo falló.
@@ -27,16 +27,20 @@ SHA256SUMS, incluidas las dump/rawNN anteriores. Para no releer la tarjeta enter
 <copias>/importados.json recuerda nombre, tamaño y fecha de lo ya visto.
 """
 import argparse
+import concurrent.futures as cf
 import contextlib
 import datetime
 import fcntl
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(AQUI)
@@ -93,6 +97,19 @@ def limpiar_parciales(carpeta):
                 os.remove(os.path.join(carpeta, n))
         except (OSError, OverflowError):
             pass
+
+
+def _con_el_padre():
+    """Arranque de cada proceso de conversión. Si el padre muere sin cerrar el grupo (SIGKILL, falta de memoria), el
+    hijo se quedaría esperando trabajo para siempre: se va con él. El Ctrl-C lo atiende el padre."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    padre = multiprocessing.parent_process()
+    threading.Thread(target=lambda: (padre.join(), os._exit(1)), daemon=True).start()
+
+
+def grupo_de_procesos(n):
+    """Procesos para convertir varias fotos a la vez (./importar, el conversor y el agente)."""
+    return cf.ProcessPoolExecutor(n, mp_context=multiprocessing.get_context('spawn'), initializer=_con_el_padre)
 
 
 def poner_jpg(origen, destino, orientar):
@@ -254,7 +271,7 @@ def importar(a, verticales, origen, batch, copias, destino):
             if not n.startswith('.') and n.upper().endswith('.LOG'):
                 entradas.append((os.path.join(batch, n), n, 'LOG'))
     cuenta = {t: sum(1 for e in entradas if e[2] == t) for t in ('RAW', 'JPG', 'LOG')}
-    print(f"SD: {a.origen}: {cuenta['RAW']} RAW, {cuenta['JPG']} JPG, {cuenta['LOG']} LOG")
+    print(f"SD: {a.origen}: {cuenta['RAW']} RAW, {cuenta['JPG']} JPG, {cuenta['LOG']} LOG", flush=True)
 
     # ---- qué es nuevo
     ruta_indice = os.path.join(copias, 'importados.json')
@@ -297,6 +314,7 @@ def importar(a, verticales, origen, batch, copias, destino):
     sufijo = os.path.basename(carpeta)
     copiados, total_bytes = [], 0
     if nuevos:
+        print(f'Copiando {len(nuevos)} archivos nuevos y verificando cada copia…', flush=True)
         os.makedirs(carpeta, exist_ok=True)
         open(os.path.join(carpeta, POR_CONVERTIR), 'w').close()
         sums = leer_sums(carpeta)
@@ -337,13 +355,11 @@ def importar(a, verticales, origen, batch, copias, destino):
     total, notas, abrir = 0, {}, None
     for d in pendientes + [sufijo]:
         salida = os.path.join(destino, d)
-        hechos, filas, notas_d = convertir_dia(os.path.join(copias, d), salida, a, verticales, errores)
+        hechos, notas_d = convertir_dia(os.path.join(copias, d), salida, a, verticales, errores)
         notas.update(notas_d)
         if hechos:
             total, abrir = total + hechos, salida
             print(f'DNG nuevos: {hechos} en {salida}')
-            for f in filas:
-                print(f)
     if not total:
         print('DNG nuevos: 0')
     dudosas = orientacion.dudosas(notas)
@@ -360,87 +376,107 @@ def importar(a, verticales, origen, batch, copias, destino):
 
 
 def convertir_dia(carpeta, salida, a, verticales, errores):
-    """Hace los DNG que falten de una carpeta de copias, con su JPG al lado. Suma sus fallos a `errores` y quita
-    la marca .por_convertir, salvo que alguno sea pasajero (disco lleno, permisos). Devuelve (hechos, filas, notas)."""
-    hechos, filas, notas, pasajeros = 0, [], {}, 0
+    """Hace los DNG que falten de una carpeta de copias, con su JPG al lado, y escribe una línea por cada uno. Suma
+    sus fallos a `errores` y quita la marca .por_convertir, salvo que alguno sea pasajero (disco lleno, permisos).
+    Devuelve (hechos, notas)."""
+    hechos, notas, pasajeros = 0, {}, 0
     if not os.path.isdir(carpeta):
-        return hechos, filas, notas
+        return hechos, notas
     limpiar_parciales(salida)
     ruta_resumen = os.path.join(salida, 'resumen.json')
     try:
         resumen = {x['raw']: x for x in json.load(open(ruta_resumen))}
     except Exception:
         resumen = {}
-    for n in sorted(os.listdir(carpeta)):
-        mm = RE_FOTO.fullmatch(n)
-        if not mm:
-            continue
-        pre, letra, num, ext = mm.groups()
-        base = f'{pre}_{num}'
+    nombres = [n for n in sorted(os.listdir(carpeta)) if RE_FOTO.fullmatch(n)]
+    if nombres:
         os.makedirs(salida, exist_ok=True)
-        giro_n = 'izq' if int(num) in verticales else a.rotar
-        jpg_copia, dng = os.path.join(salida, base + '.JPG'), os.path.join(salida, base + '.DNG')
-        if ext.upper() == 'JPG':
-            # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
-            if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
-                if giro_n != 'auto':
-                    def orientar(ruta):
-                        m531raw.orientar(ruta, m531raw.giro_jpg(ruta) if giro_n == 'camara' else m531raw.GIROS[giro_n])
-                elif os.path.exists(dng):
-                    # su RAW ya se convirtió (va antes en la lista: 'O' < '_'): el JPG, igual que su DNG
-                    giro = {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}.get(orientacion.leer_etiqueta(dng), 0)
 
-                    def orientar(ruta):
-                        m531raw.orientar(ruta, giro)
-                else:
-                    def orientar(ruta):                    # sin RAW, o con uno que no se pudo convertir
-                        orientar_jpg_suelto(ruta, notas, base)
-                try:
-                    poner_jpg(os.path.join(carpeta, n), jpg_copia, orientar)
-                except Exception as e:
-                    errores.append(f'{n}: no se pudo dejar junto al DNG ({e})')
-                    pasajeros += isinstance(e, OSError)
-            continue
-        if letra.upper() != 'O' or os.path.exists(dng):
+    def giro_de(num):
+        return 'izq' if int(num) in verticales else a.rotar
+    # Los RAW sin DNG se convierten en otros procesos; el resto del trabajo (nombres, notas, JPG) va aquí, en orden.
+    por_hacer = []                                         # (nombre, [campos], temporal, giro)
+    for n in nombres:
+        pre, letra, num, ext = RE_FOTO.fullmatch(n).groups()
+        dng = os.path.join(salida, f'{pre}_{num}.DNG')
+        if letra.upper() != 'O' or ext.upper() != 'RAW' or os.path.exists(dng):
             continue                                       # el campo 'b' acompaña a su 'O'
-        campos = [os.path.join(carpeta, n)]
-        segundo = os.path.join(carpeta, f'{pre}b{num}.{ext}')
-        if os.path.exists(segundo):
-            campos.append(segundo)
-        jpg = m531raw._jpg_hermano(campos[0])
-        con_jpg = bool(jpg and os.path.getsize(jpg) > 10_000)
-        try:
-            info = m531raw.convertir(campos, parcial(dng), balance=a.balance, rotar=giro_n)
-            os.replace(parcial(dng), dng)
-        except (SystemExit, Exception) as e:              # un RAW ilegible no detiene a los demás
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(parcial(dng))
-            errores.append(f'{n}: no se pudo convertir ({e})')
-            pasajeros += isinstance(e, (OSError, MemoryError))
-            resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
-            if giro_n == 'auto' and os.path.exists(jpg_copia) and base not in notas:
-                orientar_jpg_suelto(jpg_copia, notas, base)    # sin DNG, el JPG se decide solo
-            continue
-        hechos += 1
-        if os.path.exists(jpg_copia):
-            m531raw.orientar(jpg_copia, info['giro'])          # el JPG, igual que su DNG
-        auto = info.get('orientacion_auto')
-        notas[base] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
-        orientacion.anotar(salida, {base: notas[base]})        # ya: si esto se corta, la duda no se pierde
-        duda = bool(auto) and not auto['segura']
-        resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
-                          blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
-        if auto:
-            resumen[n]['orientacion'] = auto
-        filas.append(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
-                     f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}")
+        campos = [os.path.join(carpeta, x) for x in (n, f'{pre}b{num}.{ext}')]
+        por_hacer.append((n, [c for c in campos if os.path.exists(c)], parcial(dng), giro_de(num)))
+    if por_hacer:
+        print(f'Convirtiendo {len(por_hacer)} RAW a DNG…', flush=True)
+    grupo = grupo_de_procesos(min(2, len(por_hacer))) if por_hacer else None
+    try:
+        trabajos = {n: grupo.submit(m531raw.convertir, campos, tmp, balance=a.balance, rotar=giro).result
+                    for n, campos, tmp, giro in por_hacer}
+        for n in nombres:
+            pre, _, num, ext = RE_FOTO.fullmatch(n).groups()
+            base = f'{pre}_{num}'
+            giro_n = giro_de(num)
+            jpg_copia, dng = os.path.join(salida, base + '.JPG'), os.path.join(salida, base + '.DNG')
+            if ext.upper() == 'JPG':
+                # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
+                if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
+                    if giro_n != 'auto':
+                        def orientar(ruta):
+                            m531raw.orientar(ruta, m531raw.giro_jpg(ruta) if giro_n == 'camara' else m531raw.GIROS[giro_n])
+                    elif os.path.exists(dng):
+                        # su RAW ya se convirtió (va antes en la lista: 'O' < '_'): el JPG, igual que su DNG
+                        giro = {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}.get(orientacion.leer_etiqueta(dng), 0)
+
+                        def orientar(ruta):
+                            m531raw.orientar(ruta, giro)
+                    else:
+                        def orientar(ruta):                    # sin RAW, o con uno que no se pudo convertir
+                            orientar_jpg_suelto(ruta, notas, base)
+                    try:
+                        poner_jpg(os.path.join(carpeta, n), jpg_copia, orientar)
+                    except Exception as e:
+                        errores.append(f'{n}: no se pudo dejar junto al DNG ({e})')
+                        pasajeros += isinstance(e, OSError)
+                continue
+            if n not in trabajos:
+                continue
+            jpg = m531raw._jpg_hermano(os.path.join(carpeta, n))
+            con_jpg = bool(jpg and os.path.getsize(jpg) > 10_000)
+            try:
+                info = trabajos[n]()
+                if os.path.exists(dng):                       # lo puso el agente mientras tanto, y quizá ya se giró a mano
+                    os.remove(parcial(dng))
+                    continue
+                os.replace(parcial(dng), dng)
+            except (SystemExit, Exception) as e:              # un RAW ilegible no detiene a los demás
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(parcial(dng))
+                errores.append(f'{n}: no se pudo convertir ({e})')
+                pasajeros += isinstance(e, (OSError, MemoryError, cf.BrokenExecutor))
+                resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
+                if giro_n == 'auto' and os.path.exists(jpg_copia) and base not in notas:
+                    orientar_jpg_suelto(jpg_copia, notas, base)    # sin DNG, el JPG se decide solo
+                continue
+            hechos += 1
+            if os.path.exists(jpg_copia):
+                m531raw.orientar(jpg_copia, info['giro'])          # el JPG, igual que su DNG
+            auto = info.get('orientacion_auto')
+            notas[base] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
+            orientacion.anotar(salida, {base: notas[base]})        # ya: si esto se corta, la duda no se pierde
+            duda = bool(auto) and not auto['segura']
+            resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
+                              blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
+            if auto:
+                resumen[n]['orientacion'] = auto
+            print(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
+                  f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}", flush=True)
+    finally:
+        if grupo:
+            grupo.shutdown(cancel_futures=True)
     if resumen:
         escribir_entero(ruta_resumen, json.dumps(sorted(resumen.values(), key=lambda x: x['raw']), indent=1, ensure_ascii=False))
     orientacion.anotar(salida, notas)
     if not pasajeros:
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(carpeta, POR_CONVERTIR))
-    return hechos, filas, notas
+    return hechos, notas
 
 
 if __name__ == '__main__':

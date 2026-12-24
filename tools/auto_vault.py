@@ -24,7 +24,6 @@ import concurrent.futures as cf
 import datetime
 import fcntl
 import json
-import multiprocessing
 import os
 import re
 import subprocess
@@ -34,7 +33,7 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 from conversor_ui import convertir_uno, lugar_para  # noqa: E402
-from importar_sd import limpiar_parciales  # noqa: E402
+from importar_sd import grupo_de_procesos, limpiar_parciales  # noqa: E402
 import orientacion  # noqa: E402
 
 RE_RAW = re.compile(r'(\d{3})O(\d{4})\.RAW', re.I)
@@ -157,7 +156,7 @@ def tanda(a, nuevos, vistos, fallidos):
     limpiar_parciales(os.path.join(a.destino, hoy))
     trabajos, errores, hechos, saltados, dudosas, carpetas, repartidas = {}, [], [], 0, [], set(), set()
     t0 = time.time()
-    with cf.ProcessPoolExecutor(3, mp_context=multiprocessing.get_context('spawn')) as ex:
+    with grupo_de_procesos(3) as ex:
         for k, p in nuevos:
             pre, num = RE_RAW.fullmatch(os.path.basename(p)).groups()
             if (pre, num) in repartidas:
