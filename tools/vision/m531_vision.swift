@@ -1,6 +1,7 @@
 // Señales de orientación de una imagen, sacadas con Vision (macOS, todo local: nada sale de la máquina).
 //
-// uso:  m531-vision [--huella] [--lado N] IMAGEN...        una línea JSON por imagen, en el mismo orden
+// uso:  m531-vision [--huella] [--sin-texto | --solo-texto] [--lado N] IMAGEN...
+//       una línea JSON por imagen, en el mismo orden
 //
 // No decide nada: mira la imagen en sus cuatro posiciones (etiqueta Orientation 1, 6, 3 y 8 aplicada a
 // los píxeles tal como están guardados; la etiqueta que traiga el archivo se ignora) y anota lo que Vision
@@ -9,9 +10,9 @@
 // Por posición ("o" = etiqueta con la que se miró):
 //   caras    [{c, area, ang, calidad, guinada}]  c = confianza; ang = grados entre "arriba del cuadro" y
 //            la dirección boca → ojos (0 = cara derecha en esa posición); area = fracción del cuadro
-//   cuerpos  [{c, ang}]      ang = dirección cadera → cuello, igual convención
 //   animales [{c, ang, tipo}] ang = dirección cuello → cabeza/nariz del animal (null si no hay pose)
-//   texto    [{c, letras, ang}]  una por línea leída; ang = dirección pie → cabeza de las letras
+//   texto    [{c, letras, ang}]  una por línea leída; ang = dirección pie → cabeza de las letras. Leerlo es más
+//            de la mitad del tiempo: orientacion.py lo pide aparte, sólo si lo demás no basta
 //   huella   [float]         sólo con --huella: vector de VNGenerateImageFeaturePrintRequest
 import Foundation
 import Vision
@@ -44,13 +45,14 @@ func angulo(_ a: CGPoint, _ b: CGPoint) -> Double {
 
 func r3(_ v: Double) -> Double { return (v * 1000).rounded() / 1000 }
 
-func mirar(_ img: CGImage, _ o: CGImagePropertyOrientation, huella: Bool) -> [String: Any] {
+enum Texto { case tambien, no, solo }
+
+func mirar(_ img: CGImage, _ o: CGImagePropertyOrientation, huella: Bool, texto: Texto) -> [String: Any] {
     let girada = o == .right || o == .left
     let tam = CGSize(width: girada ? img.height : img.width, height: girada ? img.width : img.height)
     let h = VNImageRequestHandler(cgImage: img, orientation: o, options: [:])
     let rCaras = VNDetectFaceLandmarksRequest()
     let rCalidad = VNDetectFaceCaptureQualityRequest()
-    let rCuerpos = VNDetectHumanBodyPoseRequest()
     let rTexto = VNRecognizeTextRequest()
     rTexto.recognitionLevel = .accurate
     rTexto.usesLanguageCorrection = false
@@ -61,8 +63,9 @@ func mirar(_ img: CGImage, _ o: CGImagePropertyOrientation, huella: Bool) -> [St
     // cuadrado centrado: el vector no puede saber si el archivo es apaisado o vertical, sólo qué hay.
     rHuella.revision = VNGenerateImageFeaturePrintRequestRevision2
     rHuella.imageCropAndScaleOption = .centerCrop
-    var pedidos: [VNRequest] = [rCaras, rCalidad, rCuerpos, rTexto, rAnimales, rPoseAnimal]
-    if huella { pedidos.append(rHuella) }
+    var pedidos: [VNRequest] = texto == .solo ? [] : [rCaras, rCalidad, rAnimales, rPoseAnimal]
+    if texto != .no { pedidos.append(rTexto) }
+    if huella && texto != .solo { pedidos.append(rHuella) }
     var salida: [String: Any] = ["o": Int(o.rawValue)]
     // cada pedido por separado: si uno falla (modelo no disponible) los demás siguen
     var fallos: [String] = []
@@ -99,17 +102,6 @@ func mirar(_ img: CGImage, _ o: CGImagePropertyOrientation, huella: Bool) -> [St
     }
     salida["caras"] = caras
 
-    var cuerpos: [[String: Any]] = []
-    for b in rCuerpos.results ?? [] {
-        guard let cuello = try? b.recognizedPoint(.neck), let raiz = try? b.recognizedPoint(.root) else { continue }
-        if cuello.confidence < 0.3 || raiz.confidence < 0.3 { continue }
-        let a = CGPoint(x: raiz.location.x * tam.width, y: raiz.location.y * tam.height)
-        let c = CGPoint(x: cuello.location.x * tam.width, y: cuello.location.y * tam.height)
-        let largo = hypot(c.x - a.x, c.y - a.y) / max(tam.width, tam.height)
-        cuerpos.append(["c": r3(Double(min(cuello.confidence, raiz.confidence))), "ang": r3(angulo(a, c)), "largo": r3(Double(largo))])
-    }
-    salida["cuerpos"] = cuerpos
-
     var animales: [[String: Any]] = []
     let poses = rPoseAnimal.results ?? []
     for a in rAnimales.results ?? [] {
@@ -136,16 +128,16 @@ func mirar(_ img: CGImage, _ o: CGImagePropertyOrientation, huella: Bool) -> [St
 
     // Vision lee el texto en cualquier posición y da el cuadro de cada línea en el sentido de lectura:
     // la dirección "abajo → arriba" de la línea dice hacia dónde está su parte de arriba.
-    var texto: [[String: Any]] = []
+    var lineas: [[String: Any]] = []
     for t in rTexto.results ?? [] {
         guard let c = t.topCandidates(1).first else { continue }
         let letras = c.string.filter { $0.isLetter || $0.isNumber }.count
         if letras < 3 { continue }
         let abajo = CGPoint(x: (t.bottomLeft.x + t.bottomRight.x) / 2 * tam.width, y: (t.bottomLeft.y + t.bottomRight.y) / 2 * tam.height)
         let arriba = CGPoint(x: (t.topLeft.x + t.topRight.x) / 2 * tam.width, y: (t.topLeft.y + t.topRight.y) / 2 * tam.height)
-        texto.append(["c": r3(Double(c.confidence)), "letras": letras, "ang": r3(angulo(abajo, arriba))])
+        lineas.append(["c": r3(Double(c.confidence)), "letras": letras, "ang": r3(angulo(abajo, arriba))])
     }
-    salida["texto"] = texto
+    salida["texto"] = lineas
 
     if huella, let fp = rHuella.results?.first {
         var v = [Float](repeating: 0, count: fp.elementCount)
@@ -173,16 +165,19 @@ extension VNFeaturePrintObservation {
 var args = Array(CommandLine.arguments.dropFirst())
 var huella = false
 var lado = 2048
+var texto = Texto.tambien
 var rutas: [String] = []
 var i = 0
 while i < args.count {
     if args[i] == "--huella" { huella = true }
+    else if args[i] == "--sin-texto" { texto = .no }
+    else if args[i] == "--solo-texto" { texto = .solo }
     else if args[i] == "--lado", i + 1 < args.count { lado = Int(args[i + 1]) ?? lado; i += 1 }
     else { rutas.append(args[i]) }
     i += 1
 }
 if rutas.isEmpty {
-    FileHandle.standardError.write("uso: m531-vision [--huella] [--lado N] IMAGEN...\n".data(using: .utf8)!)
+    FileHandle.standardError.write("uso: m531-vision [--huella] [--sin-texto | --solo-texto] [--lado N] IMAGEN...\n".data(using: .utf8)!)
     exit(2)
 }
 let posiciones: [CGImagePropertyOrientation] = [.up, .right, .down, .left]     // 1, 6, 3, 8
@@ -192,7 +187,7 @@ for ruta in rutas {
         if let img = cargar(ruta, lado: lado) {
             linea["ancho"] = img.width
             linea["alto"] = img.height
-            linea["posiciones"] = posiciones.map { mirar(img, $0, huella: huella) }
+            linea["posiciones"] = posiciones.map { mirar(img, $0, huella: huella, texto: texto) }
         } else {
             linea["error"] = "no se pudo abrir"
         }

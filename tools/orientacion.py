@@ -72,20 +72,29 @@ SENSOR_BUENO_HASTA = '2024:07:01'
 # ---------------------------------------------------------------- imágenes
 def vista_previa(img, cfa, negro, blanco, neutro):
     """Revelado rápido del mosaico a media resolución (RGB de 8 bits, cuadro del sensor): balance, matriz y
-    gamma sRGB, y ganancia si la toma es oscura. Sólo es para que Vision la mire."""
-    v = img[: img.shape[0] // 2 * 2, : img.shape[1] // 2 * 2].astype(np.float32) - negro
-    np.clip(v, 0, None, out=v)
+    gamma sRGB, y ganancia si la toma es oscura. Sólo es para que Vision la mire. Va por franjas de filas: los
+    intermedios en coma flotante de la foto entera subían el pico de cada conversión en unos 200 MB."""
+    h, w = img.shape[0] // 2, img.shape[1] // 2
     pos = {c: [(i // 2, i % 2) for i, ch in enumerate(cfa) if ch == c] for c in 'RGB'}
-    canales = [np.mean([v[y::2, x::2] for y, x in pos[c]], axis=0) for c in 'RGB']
     mx = max(neutro)
-    rgb = np.dstack([np.minimum(c / ((blanco - negro) * (n / mx)), 1) for c, n in zip(canales, neutro)])
-    rgb = rgb @ np.asarray(m531raw.CCM_M531, np.float32).T
-    np.clip(rgb, 0, 1, out=rgb)
+    ccm = np.asarray(m531raw.CCM_M531, np.float32).T
+    franjas = [slice(y, min(y + 128, h)) for y in range(0, h, 128)]
+    rgb = np.empty((h, w, 3), np.float32)
+    for f in franjas:
+        v = img[2 * f.start:2 * f.stop, :2 * w].astype(np.float32) - negro
+        np.clip(v, 0, None, out=v)
+        canales = [np.mean([v[y::2, x::2] for y, x in pos[c]], axis=0) for c in 'RGB']
+        b = np.dstack([np.minimum(c / ((blanco - negro) * (n / mx)), 1) for c, n in zip(canales, neutro)])
+        np.clip(b @ ccm, 0, 1, out=rgb[f])
     p = float(np.percentile(rgb, 99.5))
-    if 0 < p < 0.8:
-        rgb = np.clip(rgb * (0.8 / p), 0, 1)
-    s = np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
-    return (s * 255 + 0.5).astype(np.uint8)
+    salida = np.empty((h, w, 3), np.uint8)
+    for f in franjas:
+        b = rgb[f]
+        if 0 < p < 0.8:
+            b = np.clip(b * (0.8 / p), 0, 1)
+        s = np.where(b <= 0.0031308, 12.92 * b, 1.055 * b ** (1 / 2.4) - 0.055)
+        salida[f] = (s * 255 + 0.5).astype(np.uint8)
+    return salida
 
 
 def giro_del_jpg(ruta_jpg, vista):
@@ -185,15 +194,16 @@ def ayudante():
         return None
 
 
-def senales(rutas, huella=True):
+def senales(rutas, huella=True, texto='tambien'):
     """Lo que Vision ve en cada imagen (una entrada por ruta; None donde no se pudo). Los píxeles se miran
-    como están guardados: la etiqueta Orientation del archivo no cuenta."""
+    como están guardados: la etiqueta Orientation del archivo no cuenta. `texto`: 'tambien', 'no' o 'solo'."""
     rutas = list(rutas)
     binario = ayudante()
     if not binario or not rutas:
         return [None] * len(rutas)
+    opciones = (['--huella'] if huella else []) + {'tambien': [], 'no': ['--sin-texto'], 'solo': ['--solo-texto']}[texto]
     try:
-        p = subprocess.run([binario] + (['--huella'] if huella else []) + rutas, capture_output=True,
+        p = subprocess.run([binario] + opciones + rutas, capture_output=True,
                            timeout=60 + 20 * len(rutas))
     except (OSError, subprocess.SubprocessError):
         return [None] * len(rutas)
@@ -337,6 +347,19 @@ def decidir(lecturas, modelo, respaldo=0):
     return dict(out, giro=g, segura=False, motivo=f'escena poco clara (p = {pg:.2f})')
 
 
+def mirar_y_decidir(rutas, bases, modelo):
+    """decidir() sobre unas imágenes. Leer el texto es más de la mitad del tiempo de Vision y `decidir` sólo lo usa
+    cuando la escena y las caras no bastan, así que se lee nada más que para lo que saldría dudoso."""
+    vistas = senales(rutas, texto='no')
+    d = decidir(list(zip(vistas, bases)), modelo)
+    if d['segura'] or not any(vistas):
+        return d
+    for v, t in zip(vistas, senales(rutas, huella=False, texto='solo')):
+        for p, q in zip(v['posiciones'], t['posiciones']) if v and t else []:
+            p['texto'] = q['texto']
+    return decidir(list(zip(vistas, bases)), modelo)
+
+
 def decidir_raw(img, cfa, negro, blanco, neutro, ruta_jpg=None, modelo=None):
     """Orientación de una foto de la que hay mosaico (RAW o DNG) y, quizá, el JPG de la cámara.
     Devuelve la decisión con el giro respecto del sensor, más `miradas` (qué imágenes se usaron)."""
@@ -355,7 +378,7 @@ def decidir_raw(img, cfa, negro, blanco, neutro, ruta_jpg=None, modelo=None):
             rutas.append(ruta_jpg)
             bases.append(giro_camara)
             miradas.append('jpg')
-        d = decidir(list(zip(senales(rutas), bases)), modelo, respaldo=0)
+        d = mirar_y_decidir(rutas, bases, modelo)
     d['miradas'] = miradas
     if ruta_jpg and os.path.exists(ruta_jpg) and giro_camara is None:
         d['jpg_descartado'] = True                       # dañado o ilegible: no se usó para decidir
@@ -377,7 +400,7 @@ def decidir_jpg(ruta_jpg, modelo=None):
     Si es de cuando el sensor funcionaba se deja como lo guardó la cámara, y sólo se marca la duda si el
     contenido dice claramente otra cosa."""
     modelo = modelo if modelo is not None else cargar_modelo()
-    d = decidir([(senales([ruta_jpg])[0], 0)], modelo, respaldo=0)
+    d = mirar_y_decidir([ruta_jpg], [0], modelo)
     d['miradas'] = ['jpg'] if d.get('p') or d.get('caras') else []
     if sensor_de_fiar(ruta_jpg):
         contradice = d['segura'] and d['giro'] != 0
@@ -625,7 +648,7 @@ def huellas_de(rutas, lote=24, progreso=None):
     for i in range(0, len(rutas), lote):
         if progreso:
             progreso(i, len(rutas))
-        for r, s in zip(rutas[i:i + lote], senales(rutas[i:i + lote])):
+        for r, s in zip(rutas[i:i + lote], senales(rutas[i:i + lote], texto='no')):
             if not s:
                 continue
             pos = {p['o']: p.get('huella') for p in s['posiciones']}
@@ -665,7 +688,7 @@ def entrenar(carpeta, salida=MODELO, bloques=8):
           f"{cv['acierto_seguras']:.1%} de {cv['seguras']}  (fallos: {cv['fallos_seguros']})")
     w = _entrenar(Z, y)
     rev = None
-    s0 = senales(rutas[:1])[0]
+    s0 = senales(rutas[:1], texto='no')[0]
     if s0:
         rev = s0['posiciones'][0].get('huella_rev')
     with open(salida, 'w') as f:
