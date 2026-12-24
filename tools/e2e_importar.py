@@ -14,6 +14,9 @@ Cómo puede fallar la importación (escrito antes del código):
  10. El DNG no lleva los datos del RAW, o DNG y JPG quedan con orientaciones distintas.
  11. Repetir la importación recopia o reconvierte.
  12. Un .LOG con el mismo nombre y otro contenido (otra sesión) pisa al anterior.
+ 13. Se corta a la mitad (SIGKILL) y al día siguiente ya no quedan pendientes: lo copiado y sin convertir se da por
+     importado y nunca recibe su DNG; o se copia o se convierte dos veces; o quedan temporales.
+ 14. Dos importaciones a la vez (la ventana y la terminal) escriben los mismos archivos.
 
 La SD de mentira se deja sin permiso de escritura durante la prueba y se compara entera (nombres, tamaños,
 fechas y SHA-256) antes y después. Las verdades son independientes del importador: SHA-256 de los
@@ -23,10 +26,12 @@ la cámara contra el revelado del DNG.
 Artefacto: work/e2e_importar/reporte.json y hoja.png (los DNG revelados como los muestra un visor).
 uso: .venv/bin/python tools/e2e_importar.py
 """
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -279,12 +284,47 @@ def main():
     exigir('en toda la prueba no apareció nada en la SD fuera de lo que puso la prueba',
            sorted(os.listdir(sd)) == ['Batch', 'DCIM'] and not [f for f in os.listdir(dcim) if 'parcial' in f or f.endswith('.json')])
 
+    # ---- corte a la mitad y reanudación otro día; dos a la vez
+    sd3, copias3, fotos3 = (os.path.join(SALIDA, x) for x in ('SD3', 'copias3', 'fotos3'))
+    dcim3 = os.path.join(sd3, 'DCIM', '101KM531')
+    os.makedirs(dcim3)
+    originales = ['raw20/101O2019.RAW', 'raw20/101O2020.RAW', 'raw20/101O2021.RAW', 'raw20/101_2021.JPG']
+    for f in originales:
+        shutil.copy2(os.path.join(DUMP, f), dcim3)
+    p = subprocess.Popen([os.path.join(RAIZ, 'importar'), '--origen', dcim3, '--copias', copias3, '--destino', fotos3, '--fecha', FECHA,
+                          '--rotar', 'no'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    dia3 = os.path.join(copias3, FECHA)
+    while p.poll() is None and not [f for _, _, fs in os.walk(fotos3) for f in fs if f.endswith('.DNG')]:
+        time.sleep(0.005)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    a_medias = sum(f.endswith('.DNG') for _, _, fs in os.walk(fotos3) for f in fs)
+    sums3 = os.path.join(dia3, 'SHA256SUMS')
+    lineas = open(sums3).read().splitlines()
+    with open(sums3, 'w') as f:                          # como si el corte hubiera caído antes de anotar la última copia
+        f.writelines(x + '\n' for x in lineas if '2021.RAW' not in x)
+    exigir('corte: la importación murió con parte de los DNG hechos', p.returncode == -9 and 0 < a_medias < 3 and len(lineas) == 4, (a_medias, len(lineas)))
+    orden3 = [os.path.join(RAIZ, 'importar'), '--origen', dcim3, '--copias', copias3, '--destino', fotos3, '--fecha', '2031-02-04', '--rotar', 'no']
+    ps = [subprocess.Popen(orden3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(2)]
+    salidas = [x.communicate()[0] for x in ps]
+    rep['salida_tras_el_corte'] = salidas
+    exigir('dos importaciones a la vez: trabaja una y la otra lo dice (código 2)', sorted(x.returncode for x in ps) == [0, 2]
+           and sum('otra importación' in s for s in salidas) == 1, salidas)
+    hay = sorted(f for _, _, fs in os.walk(fotos3) for f in fs if not f.endswith('.json'))
+    exigir('tras el corte, otro día: cada foto tiene su DNG, uno solo, y su JPG', hay == ['101_2019.DNG', '101_2020.DNG', '101_2021.DNG', '101_2021.JPG'], hay)
+    hay = sorted(f for _, _, fs in os.walk(copias3) for f in fs)
+    exigir('tras el corte: copias sin repetir, sin temporales ni marca de pendiente',
+           hay == sorted([os.path.basename(f) for f in originales] + ['SHA256SUMS', 'importados.json']), hay)
+    chk = subprocess.run(['shasum', '-a', '256', '-c', 'SHA256SUMS'], cwd=dia3, capture_output=True, text=True)
+    exigir('tras el corte: SHA256SUMS completo', chk.returncode == 0 and chk.stdout.count(': OK') == 4, chk.stdout + chk.stderr)
+
     proteger(sd, False)
     rep['arbol_final'] = {k: v[0] for k, v in sorted({**arbol(copias), **{'fotos/' + k: v for k, v in arbol(fotos).items()}}.items())}
     rep['sha256_copias'] = {os.path.join(os.path.basename(d), n): h for d in (dia, dia2) if os.path.isdir(d)
                             for h, n in (l.split() for l in open(os.path.join(d, 'SHA256SUMS')))}
     rep['resultado'] = 'OK' if not fallos else f'{len(fallos)} fallo(s): {fallos}'
-    for d in (sd, copias, fotos):                      # ~450 MB de copias: el artefacto es el reporte y la hoja
+    for d in (sd, copias, fotos, sd3, copias3, fotos3):                      # ~450 MB de copias: el artefacto es el reporte y la hoja
         shutil.rmtree(d, ignore_errors=True)
     json.dump(rep, open(os.path.join(SALIDA, 'reporte.json'), 'w'), indent=1, ensure_ascii=False)
     print('reporte:', os.path.join(SALIDA, 'reporte.json'), '→', rep['resultado'])

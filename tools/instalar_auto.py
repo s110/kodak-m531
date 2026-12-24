@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(AQUI)
@@ -59,6 +60,9 @@ def main(argv=None):
 
     plist = os.path.expanduser(f'~/Library/LaunchAgents/{a.label}.plist')
     dominio = f'gui/{os.getuid()}'
+    if not a.quitar:                                     # antes de descargar nada: si no compila, el agente que había sigue
+        ident = instalar_portero(a.portero)
+        print(f'portero en {a.portero} ({os.path.getsize(a.portero) // 1024} KB), firmado: {ident}')
     subprocess.run(['launchctl', 'bootout', f'{dominio}/{a.label}'], capture_output=True)
     if a.quitar:
         if os.path.exists(plist):
@@ -75,8 +79,6 @@ def main(argv=None):
             sys.exit(f'no se pudo marcar la base: {p.stderr or p.stdout}')
         print(p.stdout.strip())
     os.makedirs(os.path.dirname(a.log), exist_ok=True)
-    ident = instalar_portero(a.portero)
-    print(f'portero en {a.portero} ({os.path.getsize(a.portero) // 1024} KB), firmado: {ident}')
     with open(plist, 'wb') as f:
         plistlib.dump({
             'Label': a.label,
@@ -89,7 +91,11 @@ def main(argv=None):
             'StandardOutPath': a.log,
             'StandardErrorPath': a.log,
         }, f)
-    p = subprocess.run(['launchctl', 'bootstrap', dominio, plist], capture_output=True, text=True)
+    for _ in range(10):                                  # tras el bootout, launchd puede tardar en soltar el anterior
+        p = subprocess.run(['launchctl', 'bootstrap', dominio, plist], capture_output=True, text=True)
+        if not p.returncode:
+            break
+        time.sleep(0.5)
     if p.returncode:
         sys.exit(f'launchctl bootstrap falló: {p.stderr.strip()}')
     print(f'{a.label} cargado: vigila {a.sello}; DNG en {a.destino}/<fecha>; registro en {a.log}')

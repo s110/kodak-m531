@@ -135,26 +135,49 @@ vienen dos carpetas con archivos del mismo número (dos tarjetas distintas), se 
 `O` de una puede emparejarse con el JPG de la otra. Arreglarlo cambia el contrato de `agrupar` y los nombres
 dentro del .zip.
 
-## Lado Python (anotado, sin cambios)
+## Lado Python
 
-`tools/conversor_ui.py`
-- **Importación** (`Conversor.imp`): `reposo → corriendo → terminada(código)`. Explícita y con cerrojo al
-  entrar. El hilo escribe en su propio diccionario, que hace de ficha de generación.
-- **Carpeta de entrada** (`self.entrada`), estado implícito en el disco: lo subido se queda ahí hasta cerrar.
-  `convertir` empareja el RAW con el JPG *que haya* con ese número, aunque sea de una subida anterior: subir
-  `101O2037.RAW` + `101_2037.JPG`, y más tarde otro `101O2037.RAW` sin JPG (tarjeta formateada, número
-  repetido), lo convierte con el JPG viejo (balance y copia del JPG equivocados).
-- **Dos conversiones de la misma foto a la vez** (dos pestañas, o soltar otra vez mientras convierte) escriben
-  el mismo `<dng>.parcial`; `girar` sobre ese DNG mientras se reemplaza trabaja sobre un archivo que desaparece.
-  No hay cerrojo por foto.
-- **Fecha de salida** (`fecha()`): se calcula en cada llamada; un lote que cruza la medianoche queda en dos carpetas.
-- **Instancia única** (`ESTADO`: puerto, token, pid): `no hay → corriendo → cerrada`; un archivo viejo se
-  detecta porque la petición falla. Correcto.
+Aquí parte del estado vive en el disco (el proceso puede morir en cualquier punto), así que cada paso deja algo
+que el siguiente arranque sabe leer. Las pruebas son `tools/e2e_conversor.py`, `e2e_importar.py` y `e2e_auto_vault.py`.
 
-`tools/auto_vault.py`
-- Por RAW: `nuevo → convertido | saltado (el DNG ya existe) | error`, y los tres terminan en `visto`. Un solo
-  proceso (`flock`), estado guardado tras cada foto: una caída a medias sólo repite lo que estaba en vuelo.
-- `error → visto` es definitivo a propósito (no reintentar en cada respaldo), así que un fallo pasajero (disco
-  lleno) deja la foto sin convertir hasta borrar su línea del estado.
-- `saltado` se decide por nombre y carpeta del día: si el mismo número viene de otro disparo (tarjeta
-  formateada) el mismo día, se da por hecho y no se convierte.
+**Una foto en la carpeta de salida** (`conversor_ui.convertir_uno`, `importar_sd.convertir_dia`)
+- `falta → temporal → hecha`. "Hecha" es que exista el DNG con su nombre. El agente y el conversor lo ponen al
+  final, con el JPG y la nota de `orientacion.json` ya en su sitio.
+- El temporal es `.<nombre>.<pid>.parcial`: el agente, el conversor e `./importar` pueden coincidir en la misma foto
+  (al meter la SD corre el agente, y quizá alguien importa a mano). El de un proceso muerto lo borra la siguiente corrida.
+- El número se repite entre tarjetas. Si el DNG de la carpeta del día lleva otros píxeles (`misma_foto`), la foto
+  va a `<fecha>_2` (`lugar_para`).
+
+**`tools/conversor_ui.py`**
+
+| Máquina | Transiciones | Notas |
+|---|---|---|
+| Lote subido (una foto soltada) | `subiendo → convirtiendo → borrado` | carpeta propia por lote: un RAW sólo se junta con el JPG que se soltó con él |
+| Foto convertida | `convertir` y `girar` de una en una | cerrojo por nombre de foto |
+| Procesos de conversión | `sano → roto → repuesto` | si uno muere, el grupo se repone y la foto se intenta otra vez |
+| Importación (`imp`) | `reposo → corriendo → terminada(código)` | sale de `corriendo` pase lo que pase; mientras tanto no se expulsa la SD |
+| Instancia (`ESTADO`: puerto, token, pid) | `no hay → corriendo → cerrada` | un archivo viejo se detecta porque la petición falla |
+
+En la página (`conversor_ui.html`): soltar otra vez una foto espera a su conversión anterior; de las vistas previas
+sólo se pinta la última pedida; si el conversor deja de contestar, la tarjeta queda en error; al recargar a mitad de
+una importación, la sigue.
+
+**`tools/importar_sd.py`**, por carpeta de copias
+- `copiando → por convertir → lista`. Las dos primeras llevan `.por_convertir`; se quita cuando cada RAW tiene su DNG
+  o es ilegible. La importación siguiente anota las copias que falten en `SHA256SUMS` y hace los DNG de toda carpeta
+  con la marca, sea del día que sea.
+- Una importación a la vez (`flock` sobre la carpeta de copias).
+
+**`tools/auto_vault.py`**, por RAW del vault
+
+| Estado | Evento | Pasa a |
+|---|---|---|
+| nuevo | convertido, ya existía o RAW ilegible | visto (definitivo) |
+| nuevo | fallo ajeno al RAW: disco lleno, permisos, un proceso que muere | nuevo; se reintenta en el próximo respaldo |
+
+Una corrida a la vez (`flock`), estado guardado tras cada foto. Al acabar una tanda vuelve a mirar el vault: el
+respaldo que llegó mientras tanto encontró el cerrojo tomado y salió. Con `vistos.json` ilegible no convierte nada
+y avisa. El portero sólo dice "nada nuevo" si pudo leer todas las carpetas.
+
+Sin cambiar: la fecha de salida se calcula en cada conversión, así que un lote del conversor que cruza la medianoche
+queda en dos carpetas.

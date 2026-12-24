@@ -559,6 +559,15 @@ def correr(tmp, modelo, usar_cache):
     chequear('F12 una foto girada después a mano con m531raw.py rotar ya no se vuelve a decidir (26)',
              mano['100_2044']['accion'] == 'respetada' and orientacion.leer_etiqueta(os.path.join(vieja, '100_2044.DNG')) == 3
              and orientacion.leer_etiqueta(os.path.join(vieja, '100_2044.JPG')) == m531raw._ETIQUETA_GIRO[(2 - 1) % 4], mano['100_2044']['motivo'])
+    # alguien gira una foto a mano mientras `arreglar` todavía mira la carpeta: el plan ya viejo no la pisa
+    d57, j57 = os.path.join(vieja, '100_2057.DNG'), os.path.join(vieja, '100_2057.JPG')
+    bien57 = orientacion.leer_etiqueta(d57)
+    m531raw.orientar(d57, 0)
+    plan_v = [e for e in orientacion.plan_carpeta(vieja) if e['nombre'] in ('100_2057', '100_2041')]
+    subprocess.run([PY, os.path.join(AQUI, 'm531raw.py'), 'rotar', '--rotar', '180', d57, j57], capture_output=True)
+    orientacion.aplicar_plan(vieja, plan_v)
+    chequear('F13 un giro a mano hecho mientras se decidía no se pisa (26)', bien57 != 3 and orientacion.leer_etiqueta(d57) == 3
+             and orientacion.leer_registro(vieja)['100_2057'].get('manual') is True and '100_2057' in [e['nombre'] for e in plan_v if e['accion'] == 'girar'])
     REPORTE['arreglo'] = dict(simulacro={n: {k: e.get(k) for k in ('accion', 'de', 'a', 'segura', 'motivo')} for n, e in plan.items()}, salida=p.stdout[-600:])
 
     # ------------------------------------------------------------ G. los cuatro conductos

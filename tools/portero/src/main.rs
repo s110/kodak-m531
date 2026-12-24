@@ -10,6 +10,7 @@
 //! Sólo lee. Sin dependencias.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -35,24 +36,27 @@ fn es_raw_m531(n: &str) -> bool {
         && b[8..].eq_ignore_ascii_case(b".RAW")
 }
 
-fn nombres(dir: &Path) -> Vec<String> {
+/// Nombres de una carpeta, en orden. Vacío si no existe o no es una carpeta; `None` si está y no se deja leer
+/// (permiso de macOS retirado, fallo del disco): callarlo dejaría el agente parado sin que nadie lo note.
+fn nombres(dir: &Path) -> Option<Vec<String>> {
     let mut v: Vec<String> = match fs::read_dir(dir) {
-        Ok(it) => it.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
-        Err(_) => Vec::new(),
+        Ok(it) => it.map(|e| e.ok().map(|e| e.file_name().into_string().ok())).collect::<Option<Vec<_>>>()?.into_iter().flatten().collect(),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Vec::new(),
+        Err(_) => return None,
     };
     v.sort();
-    v
+    Some(v)
 }
 
 /// ¿Hay algún RAW de la M531 que no figure en el estado? `None` = no se puede decidir (que lo vea Python).
 fn hay_nuevos(vault: &Path, vistos: &str) -> Option<bool> {
-    for tarjeta in nombres(vault) {
+    for tarjeta in nombres(vault)? {
         if tarjeta.starts_with('.') {
             continue;
         }
         let dcim = vault.join(&tarjeta).join("DCIM");
-        for carpeta in nombres(&dcim).into_iter().filter(|c| es_carpeta_m531(c)) {
-            for n in nombres(&dcim.join(&carpeta)).into_iter().filter(|n| es_raw_m531(n)) {
+        for carpeta in nombres(&dcim)?.into_iter().filter(|c| es_carpeta_m531(c)) {
+            for n in nombres(&dcim.join(&carpeta))?.into_iter().filter(|n| es_raw_m531(n)) {
                 let rel = format!("{tarjeta}/DCIM/{carpeta}/{n}");
                 // json.dump escapa lo no ASCII, comillas y barras: esas claves las decide Python
                 if !rel.bytes().all(|c| c.is_ascii_graphic() && c != b'"' && c != b'\\') {
