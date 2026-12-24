@@ -14,6 +14,7 @@ puede usarla). Se cierra sola tras 10 minutos sin la página abierta. Nunca escr
 """
 import argparse
 import concurrent.futures as cf
+import concurrent.futures.process
 import contextlib
 import datetime
 import hashlib
@@ -51,33 +52,64 @@ _TAG_A_GIRO = {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}
 
 # ---------------------------------------------------------------- trabajo (en procesos aparte)
 def convertir_uno(campos, dng, jpg, jpg_destino, balance, rotar):
-    """Convierte un disparo. Escribe primero <dng>.parcial para que un fallo no deje un DNG a medias.
-    Devuelve el resumen para la página."""
-    giro_n = rotar
+    """Convierte un disparo. El DNG se escribe en un temporal y recibe su nombre al final, con el JPG y la nota de
+    orientación ya puestos: si está el DNG, la foto está completa. Devuelve el resumen para la página; si falla,
+    `pasajero` dice si el motivo no es del RAW (disco lleno, permisos, memoria) y vale la pena reintentar."""
+    tmp = importar_sd.parcial(dng)
     try:
-        info = m531raw.convertir(campos, dng + '.parcial', balance=balance, rotar=giro_n)
-        os.replace(dng + '.parcial', dng)
-    except BaseException as e:      # SystemExit con el motivo, o cualquier error de lectura
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(dng + '.parcial')
-        return dict(ok=False, error=str(e)[-300:] or e.__class__.__name__)
-    con_jpg = False
-    if jpg and os.path.getsize(jpg) > 10_000:
-        try:
-            from PIL import Image
-            Image.open(jpg).load()                      # el JPG puede venir truncado (disparo encima)
-            shutil.copy2(jpg, jpg_destino)
+        info = m531raw.convertir(campos, tmp, balance=balance, rotar=rotar)
+        con_jpg = bool(jpg) and os.path.getsize(jpg) > 10_000 and jpg_entero(jpg)
+        if con_jpg:
+            importar_sd.poner_jpg(jpg, jpg_destino, lambda ruta: m531raw.orientar(ruta, info['giro']))
+        elif os.path.exists(jpg_destino):               # reconvertida sin su JPG: el que ya estaba, igual que el DNG
             m531raw.orientar(jpg_destino, info['giro'])
-            con_jpg = True
-        except Exception:
-            pass
-    # La decisión de orientación queda anotada en la carpeta (orientacion.json): de ahí sale la marca de
-    # "dudosa" de la tarjeta, también para lo que convirtió el agente o ./importar.
-    auto = info.get('orientacion_auto')
-    orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: auto or dict(
-        giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {rotar}')})
+        # La decisión de orientación queda anotada en la carpeta (orientacion.json): de ahí sale la marca de
+        # "dudosa" de la tarjeta, también para lo que convirtió el agente o ./importar.
+        auto = info.get('orientacion_auto')
+        orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: auto or dict(
+            giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {rotar}')})
+        os.replace(tmp, dng)
+    except BaseException as e:      # SystemExit con el motivo, o cualquier error de lectura
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return dict(ok=False, error=str(e)[-300:] or e.__class__.__name__, pasajero=isinstance(e, (OSError, MemoryError)))
     return dict(ok=True, formato=importar_sd.descripcion(info), balance=info['balance'], giro=info['giro'],
                 jpg=con_jpg, duda=bool(auto) and not auto['segura'], motivo=auto['motivo'] if auto else '')
+
+
+def jpg_entero(ruta):
+    """¿Se puede leer entero? La cámara lo deja truncado si se dispara encima."""
+    from PIL import Image
+    try:
+        Image.open(ruta).load()
+        return True
+    except Exception:
+        return False
+
+
+def misma_foto(campos, dng):
+    """¿El DNG lleva los píxeles de este RAW? Si alguno de los dos no se deja leer se supone que sí: no hay
+    motivo para creer que sean dos fotos."""
+    try:
+        del_dng = orientacion.leer_dng(dng)[0]
+        del_raw = m531raw.analizar(campos)[0]
+    except (Exception, SystemExit):
+        return True
+    return del_dng.shape == del_raw.shape and bool((del_dng == del_raw).all())
+
+
+def lugar_para(destino, fecha, base, campos):
+    """Dónde va el DNG de esta foto y si ya está hecho: (ruta, hecho). El número de la cámara se repite (otra
+    tarjeta, contador reiniciado): si en la carpeta del día ese nombre es de otra foto, va a <fecha>_2, _3…, como
+    en ./importar."""
+    k = 1
+    while True:
+        dng = os.path.join(destino, fecha if k == 1 else f'{fecha}_{k}', base + '.DNG')
+        if not os.path.exists(dng):
+            return dng, False
+        if misma_foto(campos, dng):
+            return dng, True
+        k += 1
 
 
 def leer_giro(ruta):
@@ -101,13 +133,41 @@ class Conversor:
         self.origen = a.origen
         self.copias = a.copias
         self.token = secrets.token_urlsafe(24)
-        self.entrada = tempfile.mkdtemp(prefix='m531_entrada_')
+        self.entrada = tempfile.mkdtemp(prefix='m531_entrada_')     # una subcarpeta por lote (una foto soltada)
         self.cache = tempfile.mkdtemp(prefix='m531_vistas_')
-        self.pool = cf.ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 2),
-                                           mp_context=multiprocessing.get_context('spawn'))
+        self.pool = self._nuevo_pool()
         self.ultimo = time.monotonic()
         self.cerrojo = threading.Lock()
+        self.por_foto = {}                              # 101_2031 → cerrojo: convertir y girar, de una en una
         self.imp = dict(corriendo=False, lineas=[], dngs=[], codigo=None)
+
+    @staticmethod
+    def _nuevo_pool():
+        return cf.ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 2), mp_context=multiprocessing.get_context('spawn'))
+
+    def _en_pool(self, *args):
+        """convertir_uno en otro proceso. Si uno muere (memoria), el grupo entero queda inservible: se repone."""
+        for ultimo in (False, True):
+            pool = self.pool
+            try:
+                return pool.submit(convertir_uno, *args).result()
+            except cf.process.BrokenProcessPool:
+                with self.cerrojo:
+                    if self.pool is pool:
+                        self.pool = self._nuevo_pool()
+                if ultimo:
+                    return dict(ok=False, error='el proceso que convertía se cerró (puede faltar memoria)')
+
+    def foto(self, base):
+        with self.cerrojo:
+            return self.por_foto.setdefault(base, threading.Lock())
+
+    def lote(self, nombre):
+        """Carpeta de lo subido para una foto. Cada vez que se suelta es un lote nuevo, así que un RAW nunca se
+        junta con el JPG de otra subida que tenía el mismo número."""
+        if not re.fullmatch(r'[A-Za-z0-9-]{1,64}', nombre or ''):
+            raise ValueError('falta el lote')
+        return os.path.join(self.entrada, nombre)
 
     def fecha(self):
         return datetime.date.today().isoformat()
@@ -127,52 +187,58 @@ class Conversor:
         return d
 
     # --- acciones
-    def subir(self, nombre, datos):
+    def subir(self, nombre, datos, lote):
         m = RE_ARCHIVO.fullmatch(nombre)
         if not m:
             raise ValueError(f'{nombre}: no es un archivo de la M531 (101O####.RAW / 101_####.JPG)')
         if not datos:
             raise ValueError(f'{nombre}: archivo vacío')
-        final = os.path.join(self.entrada, ''.join(m.groups()[:3]).upper() + '.' + m.group(4).upper())
+        carpeta = self.lote(lote)
+        os.makedirs(carpeta, exist_ok=True)
+        final = os.path.join(carpeta, ''.join(m.groups()[:3]).upper() + '.' + m.group(4).upper())
         with open(final + '.tmp', 'wb') as f:
             f.write(datos)
         os.replace(final + '.tmp', final)
         return dict(ok=True)
 
-    def convertir(self, nombre, balance, rotar):
+    def convertir(self, nombre, balance, rotar, lote):
         m = RE_ARCHIVO.fullmatch(nombre or '')
         if not m or m.group(2).upper() != 'O' or m.group(4).upper() != 'RAW':
             raise ValueError('falta el RAW 101O####.RAW')
         pre, _, num, _ = m.groups()
-        campos = [os.path.join(self.entrada, f'{pre}O{num}.RAW')]
+        entrada = self.lote(lote)
+        campos = [os.path.join(entrada, f'{pre}O{num}.RAW')]
         if not os.path.exists(campos[0]):
             raise ValueError(f'{nombre}: no se subió')
-        if os.path.exists(os.path.join(self.entrada, f'{pre}B{num}.RAW')):
-            campos.append(os.path.join(self.entrada, f'{pre}B{num}.RAW'))
-        salida = os.path.join(self.destino, self.fecha())
-        os.makedirs(salida, exist_ok=True)
-        dng = os.path.join(salida, f'{pre}_{num}.DNG')
-        jpg = os.path.join(self.entrada, f'{pre}_{num}.JPG')
-        r = self.pool.submit(convertir_uno, campos, dng, jpg if os.path.exists(jpg) else None,
-                             dng[:-4] + '.JPG', balance, rotar).result()
-        if not r.pop('ok'):
-            return dict(ok=False, nombre=nombre, error=r['error'])
-        return dict(ok=True, **self.ficha(dng, r))
+        if os.path.exists(os.path.join(entrada, f'{pre}B{num}.RAW')):
+            campos.append(os.path.join(entrada, f'{pre}B{num}.RAW'))
+        jpg = os.path.join(entrada, f'{pre}_{num}.JPG')
+        try:
+            with self.foto(f'{pre}_{num}'):
+                dng, _ = lugar_para(self.destino, self.fecha(), f'{pre}_{num}', campos)
+                os.makedirs(os.path.dirname(dng), exist_ok=True)
+                r = self._en_pool(campos, dng, jpg if os.path.exists(jpg) else None, dng[:-4] + '.JPG', balance, rotar)
+                if not r.pop('ok'):
+                    return dict(ok=False, nombre=nombre, error=r['error'])
+                return dict(ok=True, **self.ficha(dng, {k: r[k] for k in ('formato', 'balance', 'giro', 'jpg', 'duda', 'motivo')}))
+        finally:
+            shutil.rmtree(entrada, ignore_errors=True)
 
     def girar(self, rel, sentido):
         dng = self.dentro(rel)
         if not dng or not dng.upper().endswith('.DNG') or not os.path.exists(dng):
             raise ValueError('DNG no encontrado')
-        g = (leer_giro(dng) + (1 if sentido == 'izq' else -1)) % 4
-        m531raw.orientar(dng, g)
-        jpg = dng[:-4] + '.JPG'
-        if os.path.exists(jpg):
-            m531raw.orientar(jpg, g)
-        # girada a mano: deja de estar en duda y `orientacion.py arreglar` no la vuelve a tocar
-        orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: dict(
-            giro=g, segura=True, manual=True, motivo='girada a mano')})
-        os.utime(dng)                                   # cambia la versión de la vista previa
-        return dict(ok=True, **self.ficha(dng))
+        with self.foto(os.path.basename(dng)[:-4]):
+            g = (leer_giro(dng) + (1 if sentido == 'izq' else -1)) % 4
+            m531raw.orientar(dng, g)
+            jpg = dng[:-4] + '.JPG'
+            if os.path.exists(jpg):
+                m531raw.orientar(jpg, g)
+            # girada a mano: deja de estar en duda y `orientacion.py arreglar` no la vuelve a tocar
+            orientacion.anotar(os.path.dirname(dng), {os.path.basename(dng)[:-4]: dict(
+                giro=g, segura=True, manual=True, motivo='girada a mano')})
+            os.utime(dng)                               # cambia la versión de la vista previa
+            return dict(ok=True, **self.ficha(dng))
 
     def vista(self, rel, que, tam=900):
         ruta = self.dentro(rel)
@@ -182,12 +248,17 @@ class Conversor:
             return None
         st = os.stat(ruta)
         tam = 2400 if tam > 900 else 900
-        clave = hashlib.sha1(f'{ruta}|{st.st_mtime_ns}|{st.st_size}|{tam}'.encode()).hexdigest()
+        # con la etiqueta: `orientacion.py arreglar` la cambia y deja la fecha como estaba
+        etq = None
+        with contextlib.suppress(Exception):
+            etq = orientacion.leer_etiqueta(ruta)
+        clave = hashlib.sha1(f'{ruta}|{st.st_mtime_ns}|{st.st_size}|{etq}|{tam}'.encode()).hexdigest()
         out = os.path.join(self.cache, clave + '.jpg')
         if not os.path.exists(out):
+            tmp = f'{out}.{threading.get_ident()}.jpg'       # la misma vista puede pedirse dos veces a la vez
             p = subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '82', '-Z', str(tam),
-                                ruta, '--out', out + '.tmp.jpg'], capture_output=True)
-            if p.returncode or not os.path.exists(out + '.tmp.jpg'):
+                                ruta, '--out', tmp], capture_output=True)
+            if p.returncode or not os.path.exists(tmp):
                 return None
             if ruta.upper().endswith('.DNG'):
                 # sips revela el DNG sin aplicar su etiqueta Orientation (Vista Previa y Quick Look sí):
@@ -195,8 +266,8 @@ class Conversor:
                 g = leer_giro(ruta)
                 if g:
                     from PIL import Image
-                    Image.open(out + '.tmp.jpg').rotate(90 * g, expand=True).save(out + '.tmp.jpg', quality=85)
-            os.replace(out + '.tmp.jpg', out)
+                    Image.open(tmp).rotate(90 * g, expand=True).save(tmp, quality=85)
+            os.replace(tmp, out)
         with open(out, 'rb') as f:
             return f.read()
 
@@ -222,16 +293,14 @@ class Conversor:
         return dict(sd=hay, sd_raw=n, destino=self.destino, fecha=self.fecha(), importando=self.imp['corriendo'])
 
     def importar(self, balance, rotar):
-        with self.cerrojo:
-            if self.imp['corriendo']:
-                raise ValueError('ya hay una importación en curso')
-            self.imp = dict(corriendo=True, lineas=[], dngs=[], codigo=None)
-        antes = self._dngs()
         args = ['--origen', self.origen, '--destino', self.destino, '--balance', balance, '--rotar', rotar]
         if self.copias:
             args += ['--copias', self.copias]
-
-        imp = self.imp
+        antes = self._dngs()
+        with self.cerrojo:
+            if self.imp['corriendo']:
+                raise ValueError('ya hay una importación en curso')
+            imp = self.imp = dict(corriendo=True, lineas=[], dngs=[], codigo=None)
 
         class Lineas(io.TextIOBase):
             def write(self, s):
@@ -241,27 +310,31 @@ class Conversor:
         def correr():
             try:
                 with contextlib.redirect_stdout(Lineas()):
-                    imp['codigo'] = importar_sd.main(args)
+                    codigo = importar_sd.main(args)
+                imp['dngs'] = self._fichas_nuevas(antes)
+                imp['codigo'] = codigo
             except BaseException as e:
                 imp['lineas'].append(f'ERROR: {e}')
                 imp['codigo'] = 1
-            nuevos = sorted(set(self._dngs()) - set(antes))
-            fichas, resumenes = [], {}
-            for d in nuevos:
-                carpeta = os.path.dirname(d)
-                if carpeta not in resumenes:             # formato y balance que dejó ./importar
-                    try:
-                        resumenes[carpeta] = {x['raw'][:3] + '_' + x['raw'][4:8]: x
-                                              for x in json.load(open(os.path.join(carpeta, 'resumen.json')))}
-                    except Exception:
-                        resumenes[carpeta] = {}
-                r = resumenes[carpeta].get(os.path.basename(d)[:8], {})
-                with contextlib.suppress(Exception):
-                    fichas.append(self.ficha(d, {k: r[k] for k in ('formato', 'balance') if k in r}))
-            imp['dngs'] = fichas
-            imp['corriendo'] = False
+            finally:                                    # pase lo que pase: si no, no se podría importar más
+                imp['corriendo'] = False
         threading.Thread(target=correr, daemon=True).start()
         return dict(ok=True)
+
+    def _fichas_nuevas(self, antes):
+        fichas, resumenes = [], {}
+        for d in sorted(set(self._dngs()) - set(antes)):
+            carpeta = os.path.dirname(d)
+            if carpeta not in resumenes:                 # formato y balance que dejó ./importar
+                try:
+                    resumenes[carpeta] = {x['raw'][:3] + '_' + x['raw'][4:8]: x
+                                          for x in json.load(open(os.path.join(carpeta, 'resumen.json')))}
+                except Exception:
+                    resumenes[carpeta] = {}
+            r = resumenes[carpeta].get(os.path.basename(d)[:8], {})
+            with contextlib.suppress(Exception):
+                fichas.append(self.ficha(d, {k: r[k] for k in ('formato', 'balance') if k in r}))
+        return fichas
 
     def _dngs(self):
         out = []
@@ -273,6 +346,8 @@ class Conversor:
         return out
 
     def expulsar(self):
+        if self.imp['corriendo']:
+            raise ValueError('espera a que termine la importación')
         vol = os.path.dirname(os.path.dirname(os.path.realpath(self.origen)))
         if not os.path.ismount(vol) or vol == '/':
             raise ValueError('la SD no está montada')
@@ -337,12 +412,12 @@ def manejador(c: Conversor, puerto_ref):
             datos = self.rfile.read(largo)
             try:
                 if u.path == '/api/subir':
-                    r = c.subir(urllib.parse.unquote(self.headers.get('X-Nombre', '')), datos)
+                    r = c.subir(urllib.parse.unquote(self.headers.get('X-Nombre', '')), datos, self.headers.get('X-Lote'))
                 else:
                     j = json.loads(datos or b'{}')
                     bal = j.get('balance', 'auto') if j.get('balance') in ('auto', 'camara') else 'auto'
                     rot = j.get('rotar', 'auto') if j.get('rotar') in ('auto', 'no', 'camara') else 'auto'
-                    r = {'/api/convertir': lambda: c.convertir(j.get('nombre'), bal, rot),
+                    r = {'/api/convertir': lambda: c.convertir(j.get('nombre'), bal, rot, j.get('lote')),
                          '/api/girar': lambda: c.girar(j.get('dng', ''), j.get('sentido')),
                          '/api/abrir': lambda: c.abrir(j.get('que'), j.get('dng')),
                          '/api/importar': lambda: c.importar(bal, rot),

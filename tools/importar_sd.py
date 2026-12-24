@@ -18,12 +18,18 @@ Por omisión: copias en dump/ de la repo, destino /Volumes/Datos/personal/Fotos/
 cámara no es fiable). La SD sólo se lee: todos sus archivos se abren en modo lectura y el programa se
 niega a copiar dentro de ella.
 
+Si se corta a la mitad (Ctrl-C, corte de luz, tarjeta sacada), la siguiente importación la retoma aunque
+sea otro día: la carpeta de <copias> con RAW copiados y sin convertir lleva el archivo .por_convertir. Sólo
+corre una importación a la vez.
+
 "Ya importado" = mismo contenido (SHA-256) que algún archivo de cualquier carpeta de <copias> con
 SHA256SUMS, incluidas las dump/rawNN anteriores. Para no releer la tarjeta entera en cada importación,
 <copias>/importados.json recuerda nombre, tamaño y fecha de lo ya visto.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -41,6 +47,7 @@ import orientacion  # noqa: E402
 ORIGEN = '/Volumes/NO NAME/DCIM/101KM531'
 DESTINO = '/Volumes/Datos/personal/Fotos/m531_dng'   # en el NVMe, no en el disco interno
 TROZO = 4 << 20
+POR_CONVERTIR = '.por_convertir'                     # en la carpeta de copias: falta hacer sus DNG
 RE_FOTO = re.compile(r'(\d{3})([Ob_])(\d{4})\.(RAW|JPG)$', re.I)
 FORMATOS = {28_200_960: 'modo 3, 16 bits', 14_100_480: 'modo 0 (P8), 8 bits con curva', 17_625_600: 'modo 2, 10 bits'}
 
@@ -51,6 +58,53 @@ def sha_archivo(ruta):
         for b in iter(lambda: f.read(TROZO), b''):
             h.update(b)
     return h.hexdigest()
+
+
+def escribir_entero(ruta, texto):
+    """Escribe un archivo de texto de una vez: si se corta, queda el anterior y no uno a medias."""
+    with open(ruta + '.tmp', 'w', encoding='utf-8') as f:
+        f.write(texto)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(ruta + '.tmp', ruta)
+
+
+# El agente, el conversor y ./importar escriben en la misma carpeta del día y pueden coincidir en la misma
+# foto (al meter la SD, sdvault la respalda y el agente la convierte mientras se importa a mano). Cada uno
+# escribe en su propio temporal, .<nombre>.<pid>.parcial, y lo pone con su nombre al terminar.
+RE_PARCIAL = re.compile(r'\..+\.(\d+)\.parcial(\.JPG)?')
+
+
+def parcial(ruta):
+    d, n = os.path.split(ruta)
+    return os.path.join(d, f'.{n}.{os.getpid()}.parcial' + ('.JPG' if n.upper().endswith('.JPG') else ''))
+
+
+def limpiar_parciales(carpeta):
+    """Borra los temporales que dejó un proceso que ya no existe."""
+    for n in os.listdir(carpeta) if os.path.isdir(carpeta) else []:
+        m = RE_PARCIAL.fullmatch(n)
+        if not m:
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+        except ProcessLookupError:
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(carpeta, n))
+        except (OSError, OverflowError):
+            pass
+
+
+def poner_jpg(origen, destino, orientar):
+    """Copia el JPG de la cámara a `destino` ya orientado: orientar(ruta) corre sobre el temporal."""
+    tmp = parcial(destino)
+    try:
+        shutil.copy2(origen, tmp)
+        orientar(tmp)
+        os.replace(tmp, destino)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
 
 
 def copiar_verificado(origen, destino):
@@ -100,6 +154,19 @@ def leer_sums(carpeta):
     return r
 
 
+def escribir_sums(carpeta, sums):
+    escribir_entero(os.path.join(carpeta, 'SHA256SUMS'), ''.join(f'{h}  {n}\n' for n, h in sorted(sums.items())))
+
+
+def completar_sums(carpeta):
+    """Una copia recibe su nombre ya verificada y se anota después: si se cortó entre las dos cosas, se anota ahora."""
+    sums = leer_sums(carpeta)
+    faltan = [n for n in os.listdir(carpeta) if n not in sums and (RE_FOTO.fullmatch(n) or n.upper().endswith('.LOG'))]
+    if faltan:
+        sums.update({n: sha_archivo(os.path.join(carpeta, n)) for n in faltan})
+        escribir_sums(carpeta, sums)
+
+
 def lista_numeros(texto):
     """'2031,2034-2036' → {2031, 2034, 2035, 2036}"""
     nums = set()
@@ -122,12 +189,12 @@ def descripcion(info):
 NOMBRES_GIRO = {v: k for k, v in m531raw.GIROS.items()}
 
 
-def orientar_jpg_suelto(jpg, notas):
+def orientar_jpg_suelto(jpg, notas, base):
     """Un JPG sin RAW: su etiqueta sale de su propio contenido (o, si es de cuando el sensor de la cámara
-    funcionaba, queda como la cámara lo guardó)."""
+    funcionaba, queda como la cámara lo guardó). `base` es el nombre de la foto en `notas`."""
     d = orientacion.decidir_jpg(jpg)
     m531raw.poner_orientacion(jpg, m531raw._ETIQUETA_GIRO[d['giro']])
-    notas[os.path.splitext(os.path.basename(jpg))[0]] = orientacion.resumen_decision(d)
+    notas[base] = orientacion.resumen_decision(d)
 
 
 def main(argv=None):
@@ -161,6 +228,21 @@ def main(argv=None):
             print(f'{d} está dentro de la SD: no se escribe en la tarjeta.')
             return 2
 
+    os.makedirs(copias, exist_ok=True)
+    cerrojo = os.open(copias, os.O_RDONLY)               # el cerrojo es la propia carpeta: no deja archivos
+    try:
+        fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('Ya hay otra importación en marcha: espera a que termine.')
+        os.close(cerrojo)
+        return 2
+    try:
+        return importar(a, verticales, origen, batch, copias, destino)
+    finally:
+        os.close(cerrojo)
+
+
+def importar(a, verticales, origen, batch, copias, destino):
     # ---- qué hay en la SD
     entradas = []                                        # (ruta, nombre, tipo)
     for n in sorted(os.listdir(origen)):
@@ -175,12 +257,14 @@ def main(argv=None):
     print(f"SD: {a.origen}: {cuenta['RAW']} RAW, {cuenta['JPG']} JPG, {cuenta['LOG']} LOG")
 
     # ---- qué es nuevo
-    os.makedirs(copias, exist_ok=True)
     ruta_indice = os.path.join(copias, 'importados.json')
     try:
         indice = json.load(open(ruta_indice))
     except Exception:
         indice = {}
+    for d in sorted(os.listdir(copias)):
+        if os.path.exists(os.path.join(copias, d, POR_CONVERTIR)):
+            completar_sums(os.path.join(copias, d))
     conocidos = hashes_conocidos(copias)
     nuevos, ya, errores = [], 0, []
     for ruta, nombre, tipo in entradas:
@@ -214,6 +298,7 @@ def main(argv=None):
     copiados, total_bytes = [], 0
     if nuevos:
         os.makedirs(carpeta, exist_ok=True)
+        open(os.path.join(carpeta, POR_CONVERTIR), 'w').close()
         sums = leer_sums(carpeta)
         for ruta, nombre, tipo, sha, clave in nuevos:
             final = nombre
@@ -240,83 +325,27 @@ def main(argv=None):
             conocidos[sha] = sufijo
             copiados.append((final, tipo))
             total_bytes += os.path.getsize(os.path.join(carpeta, final))
-            with open(os.path.join(carpeta, 'SHA256SUMS'), 'w', encoding='utf-8') as f:
-                f.writelines(f'{h}  {n}\n' for n, h in sorted(sums.items()))
-    json.dump(indice, open(ruta_indice, 'w'), indent=0, sort_keys=True)
+            escribir_sums(carpeta, sums)
+    escribir_entero(ruta_indice, json.dumps(indice, indent=0, sort_keys=True))
     print(f"Copiados {len(copiados)} archivos ({total_bytes / 1e6:.1f} MB) a {carpeta}, verificados con SHA-256; "
           f"{ya} ya estaban importados." if copiados else f'Nada nuevo que copiar; {ya} archivos ya estaban importados.')
 
-    # ---- DNG: cada RAW de la carpeta del día que aún no lo tiene
-    salida = os.path.join(destino, sufijo)
-    hechos, filas, notas = 0, [], {}
-    if os.path.isdir(carpeta):
-        ruta_resumen = os.path.join(salida, 'resumen.json')
-        try:
-            resumen = {x['raw']: x for x in json.load(open(ruta_resumen))}
-        except Exception:
-            resumen = {}
-        for n in sorted(os.listdir(carpeta)):
-            mm = RE_FOTO.fullmatch(n)
-            if not mm:
-                continue
-            pre, letra, num, ext = mm.groups()
-            os.makedirs(salida, exist_ok=True)
-            giro_n = 'izq' if int(num) in verticales else a.rotar
-            jpg_copia = os.path.join(salida, f'{pre}_{num}.JPG')
-            if ext.upper() == 'JPG':
-                # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
-                if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
-                    shutil.copy2(os.path.join(carpeta, n), jpg_copia)
-                    if giro_n != 'auto':
-                        giro = m531raw.giro_jpg(jpg_copia) if giro_n == 'camara' else m531raw.GIROS[giro_n]
-                        m531raw.orientar(jpg_copia, giro)
-                    elif os.path.exists(os.path.join(salida, f'{pre}_{num}.DNG')):
-                        # su RAW ya se convirtió (va antes en la lista: 'O' < '_'): el JPG, igual que su DNG
-                        etq = orientacion.leer_etiqueta(os.path.join(salida, f'{pre}_{num}.DNG'))
-                        m531raw.orientar(jpg_copia, {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}.get(etq, 0))
-                    else:
-                        orientar_jpg_suelto(jpg_copia, notas)   # sin RAW, o con uno que no se pudo convertir
-                continue
-            if letra != 'O':
-                continue                                   # el campo 'b' acompaña a su 'O'
-            dng = os.path.join(salida, f'{pre}_{num}.DNG')
-            if os.path.exists(dng):
-                continue
-            campos = [os.path.join(carpeta, n)]
-            segundo = os.path.join(carpeta, f'{pre}b{num}.{ext}')
-            if os.path.exists(segundo):
-                campos.append(segundo)
-            jpg = m531raw._jpg_hermano(campos[0])
-            con_jpg = bool(jpg and os.path.getsize(jpg) > 10_000)
-            try:
-                info = m531raw.convertir(campos, dng + '.parcial', balance=a.balance, rotar=giro_n)
-                os.replace(dng + '.parcial', dng)
-            except (SystemExit, Exception) as e:          # un RAW ilegible no detiene a los demás
-                if os.path.exists(dng + '.parcial'):
-                    os.remove(dng + '.parcial')
-                errores.append(f'{n}: no se pudo convertir ({e})')
-                resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
-                if giro_n == 'auto' and os.path.exists(jpg_copia) and f'{pre}_{num}' not in notas:
-                    orientar_jpg_suelto(jpg_copia, notas)      # sin DNG, el JPG se decide solo
-                continue
-            hechos += 1
-            if os.path.exists(jpg_copia):
-                m531raw.orientar(jpg_copia, info['giro'])      # el JPG, igual que su DNG
-            auto = info.get('orientacion_auto')
-            notas[f'{pre}_{num}'] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
-            duda = bool(auto) and not auto['segura']
-            resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
-                              blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
-            if auto:
-                resumen[n]['orientacion'] = auto
-            filas.append(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
-                         f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}")
-        if resumen:
-            json.dump(sorted(resumen.values(), key=lambda x: x['raw']), open(ruta_resumen, 'w'), indent=1, ensure_ascii=False)
-        orientacion.anotar(salida, notas)
-    print(f'DNG nuevos: {hechos} en {salida}' if hechos else 'DNG nuevos: 0')
-    for f in filas:
-        print(f)
+    # ---- DNG: cada RAW que aún no lo tiene, en las carpetas que dejó a medias una importación cortada y en la del día
+    pendientes = [d for d in sorted(os.listdir(copias)) if d != sufijo and os.path.exists(os.path.join(copias, d, POR_CONVERTIR))]
+    if pendientes:
+        print(f"Retomando lo que quedó sin convertir: {', '.join(pendientes)}")
+    total, notas, abrir = 0, {}, None
+    for d in pendientes + [sufijo]:
+        salida = os.path.join(destino, d)
+        hechos, filas, notas_d = convertir_dia(os.path.join(copias, d), salida, a, verticales, errores)
+        notas.update(notas_d)
+        if hechos:
+            total, abrir = total + hechos, salida
+            print(f'DNG nuevos: {hechos} en {salida}')
+            for f in filas:
+                print(f)
+    if not total:
+        print('DNG nuevos: 0')
     dudosas = orientacion.dudosas(notas)
     if dudosas:
         print(f'Orientación en duda ({len(dudosas)}; salen con el giro más probable, revisar en ./conversor): '
@@ -325,9 +354,93 @@ def main(argv=None):
         print(f'ERRORES ({len(errores)}):')
         for e in errores:
             print('  ' + e)
-    if a.abrir and hechos:
-        subprocess.run(['open', '-a', 'darktable', salida])
+    if a.abrir and abrir:
+        subprocess.run(['open', '-a', 'darktable', abrir])
     return 1 if errores else 0
+
+
+def convertir_dia(carpeta, salida, a, verticales, errores):
+    """Hace los DNG que falten de una carpeta de copias, con su JPG al lado. Suma sus fallos a `errores` y quita
+    la marca .por_convertir, salvo que alguno sea pasajero (disco lleno, permisos). Devuelve (hechos, filas, notas)."""
+    hechos, filas, notas, pasajeros = 0, [], {}, 0
+    if not os.path.isdir(carpeta):
+        return hechos, filas, notas
+    limpiar_parciales(salida)
+    ruta_resumen = os.path.join(salida, 'resumen.json')
+    try:
+        resumen = {x['raw']: x for x in json.load(open(ruta_resumen))}
+    except Exception:
+        resumen = {}
+    for n in sorted(os.listdir(carpeta)):
+        mm = RE_FOTO.fullmatch(n)
+        if not mm:
+            continue
+        pre, letra, num, ext = mm.groups()
+        base = f'{pre}_{num}'
+        os.makedirs(salida, exist_ok=True)
+        giro_n = 'izq' if int(num) in verticales else a.rotar
+        jpg_copia, dng = os.path.join(salida, base + '.JPG'), os.path.join(salida, base + '.DNG')
+        if ext.upper() == 'JPG':
+            # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
+            if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
+                if giro_n != 'auto':
+                    def orientar(ruta):
+                        m531raw.orientar(ruta, m531raw.giro_jpg(ruta) if giro_n == 'camara' else m531raw.GIROS[giro_n])
+                elif os.path.exists(dng):
+                    # su RAW ya se convirtió (va antes en la lista: 'O' < '_'): el JPG, igual que su DNG
+                    giro = {v: k for k, v in m531raw._ETIQUETA_GIRO.items()}.get(orientacion.leer_etiqueta(dng), 0)
+
+                    def orientar(ruta):
+                        m531raw.orientar(ruta, giro)
+                else:
+                    def orientar(ruta):                    # sin RAW, o con uno que no se pudo convertir
+                        orientar_jpg_suelto(ruta, notas, base)
+                try:
+                    poner_jpg(os.path.join(carpeta, n), jpg_copia, orientar)
+                except Exception as e:
+                    errores.append(f'{n}: no se pudo dejar junto al DNG ({e})')
+                    pasajeros += isinstance(e, OSError)
+            continue
+        if letra.upper() != 'O' or os.path.exists(dng):
+            continue                                       # el campo 'b' acompaña a su 'O'
+        campos = [os.path.join(carpeta, n)]
+        segundo = os.path.join(carpeta, f'{pre}b{num}.{ext}')
+        if os.path.exists(segundo):
+            campos.append(segundo)
+        jpg = m531raw._jpg_hermano(campos[0])
+        con_jpg = bool(jpg and os.path.getsize(jpg) > 10_000)
+        try:
+            info = m531raw.convertir(campos, parcial(dng), balance=a.balance, rotar=giro_n)
+            os.replace(parcial(dng), dng)
+        except (SystemExit, Exception) as e:              # un RAW ilegible no detiene a los demás
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(parcial(dng))
+            errores.append(f'{n}: no se pudo convertir ({e})')
+            pasajeros += isinstance(e, (OSError, MemoryError))
+            resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
+            if giro_n == 'auto' and os.path.exists(jpg_copia) and base not in notas:
+                orientar_jpg_suelto(jpg_copia, notas, base)    # sin DNG, el JPG se decide solo
+            continue
+        hechos += 1
+        if os.path.exists(jpg_copia):
+            m531raw.orientar(jpg_copia, info['giro'])          # el JPG, igual que su DNG
+        auto = info.get('orientacion_auto')
+        notas[base] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
+        orientacion.anotar(salida, {base: notas[base]})        # ya: si esto se corta, la duda no se pierde
+        duda = bool(auto) and not auto['segura']
+        resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
+                          blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
+        if auto:
+            resumen[n]['orientacion'] = auto
+        filas.append(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
+                     f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}")
+    if resumen:
+        escribir_entero(ruta_resumen, json.dumps(sorted(resumen.values(), key=lambda x: x['raw']), indent=1, ensure_ascii=False))
+    orientacion.anotar(salida, notas)
+    if not pasajeros:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(carpeta, POR_CONVERTIR))
+    return hechos, filas, notas
 
 
 if __name__ == '__main__':

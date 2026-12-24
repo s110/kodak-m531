@@ -14,10 +14,20 @@ Cómo puede fallar (escrito antes de la prueba):
   9. --quitar deja el agente cargado o el plist en su sitio.
  10. El portero en Rust arma la clave distinta que Python: arranca Python en cada respaldo (no ahorra nada)
      o, peor, no lo arranca cuando sí hay fotos nuevas.
+ 11. Un fallo que no es del RAW (disco lleno, carpeta sin permiso) lo deja como visto: no se convierte nunca.
+ 12. Un respaldo termina mientras el agente convierte el anterior: sus fotos no las toma nadie.
+ 13. Dos tarjetas con el mismo número de foto el mismo día: se da por hecha la segunda, o se escriben las dos en
+     el mismo archivo.
+ 14. El estado ilegible se toma por vacío y reconvierte el vault entero.
+ 15. macOS retira el permiso de leer el vault: el portero dice que no hay nada nuevo y el agente queda parado sin aviso.
 Artefacto: work/e2e_auto_vault/reporte.json (comprobaciones, registro del agente, árbol de salida con SHA-256).
+Correrla con alguien delante: si la repo está en un disco externo, macOS pregunta si el portero de prueba puede leer
+volúmenes extraíbles. Sin respuesta la prueba falla en "launchd despierta el agente", y mientras el diálogo siga
+abierto el agente real también queda esperando.
 uso: .venv/bin/python tools/e2e_auto_vault.py
 """
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -27,6 +37,7 @@ import sys
 import tempfile
 import time
 
+import numpy as np
 import rawpy
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +69,14 @@ def como_sdvault(origen, destino, recorte=None):
     datos = open(origen, 'rb').read()
     open(tmp, 'wb').write(datos[:recorte] if recorte else datos)
     os.replace(tmp, destino)
+
+
+def mismos_pixeles(dng, raw):
+    """El mosaico que LibRaw lee del DNG, reempaquetado a 12 bits, da los bytes del RAW de la cámara (M4L)."""
+    with rawpy.imread(dng) as r:
+        m = r.raw_image.copy().ravel()
+    bits = ((m[:, None] >> np.arange(12)) & 1).astype(np.uint8).ravel()
+    return np.packbits(bits, bitorder='little').tobytes() == open(raw, 'rb').read()
 
 
 def esperar_linea(log, n_lineas, texto, s=90):
@@ -161,6 +180,75 @@ def main():
         chequear(sum('101O2037.RAW →' in s for s in salidas) == 1, 'dos corridas a la vez convierten una sola vez')
         chequear(not [f for f in os.listdir(hoy) if 'parcial' in f], 'sin .parcial')
         chequear(huella(vault) == antes_vault, 'el vault quedó idéntico (SHA-256)')
+
+        def correr(*extra):
+            p = subprocess.run(cmd + list(extra), capture_output=True, text=True)
+            return p.returncode, p.stdout + p.stderr
+
+        # la carpeta del día no se deja escribir; luego sí
+        como_sdvault(os.path.join(D13, '101O2022.RAW'), os.path.join(m531, '101O2038.RAW'))
+        os.chmod(hoy, 0o555)
+        c1, s1 = correr()
+        os.chmod(hoy, 0o755)
+        chequear(c1 == 1 and 'ERROR 101O2038.RAW' in s1 and portero_arranca(), 'sin permiso de escritura: lo dice y la foto sigue pendiente')
+        correr()
+        chequear(os.path.exists(os.path.join(hoy, '101_2038.DNG')), 'resuelto el permiso, el siguiente respaldo la convierte')
+
+        # llega otro respaldo mientras se convierte
+        como_sdvault(os.path.join(D13, '101O2023.RAW'), os.path.join(m531, '101O2039.RAW'))
+        largo = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        while largo.poll() is None:                       # hasta que tenga el cerrojo
+            with open(estado + '.lock') as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    break
+            time.sleep(0.02)
+        time.sleep(0.5)                                   # y ya haya mirado el vault
+        como_sdvault(os.path.join(D13, '101O2024.RAW'), os.path.join(m531, '101O2040.RAW'))
+        _, s2 = correr()
+        s1 = largo.communicate(timeout=180)[0]
+        informe['respaldo_a_media_conversion'] = [s1, s2]
+        chequear('otra corrida en curso' in s2 and os.path.exists(os.path.join(hoy, '101_2039.DNG')) and os.path.exists(os.path.join(hoy, '101_2040.DNG')),
+                 'las fotos que llegan a media conversión también se convierten')
+
+        # otra tarjeta con números repetidos: 2036 ya tiene DNG; 2050 llega a la vez en las dos; 2051 es la misma foto en las dos
+        otra = os.path.join(vault, 'PROGRADE_SD-e2e00003', 'DCIM', '101KM531')
+        os.makedirs(otra)
+        repetidas = {'101O2036.RAW': (otra, '101O2031.RAW'), '101O2050.RAW': (m531, '101O2033.RAW'), '101O2050.RAW ': (otra, '101O2034.RAW'),
+                     '101O2051.RAW': (m531, '101O2035.RAW'), '101O2051.RAW ': (otra, '101O2035.RAW')}
+        for n, (d, original) in repetidas.items():
+            como_sdvault(os.path.join(D13, original), os.path.join(d, n.strip()))
+        antes_vault = huella(vault)
+        antes36 = hashlib.sha256(open(os.path.join(hoy, '101_2036.DNG'), 'rb').read()).hexdigest()
+        c3, s3 = correr()
+        informe['numeros_repetidos'] = s3
+        f36, f50, f51 = (sorted(os.path.join(d, n) for d, _, fs in os.walk(destino) for n in fs if n == f'101_{x}.DNG') for x in (2036, 2050, 2051))
+        chequear(c3 == 0 and len(f36) == 2 and len(f50) == 2 and len(f51) == 1 and hashlib.sha256(open(os.path.join(hoy, '101_2036.DNG'), 'rb').read()).hexdigest() == antes36,
+                 f'mismo número en otra tarjeta: cada foto con su DNG, uno solo, sin pisar ({[os.path.relpath(x, destino) for x in f36 + f50 + f51]})')
+        chequear(len(f36) == 2 and mismos_pixeles(f36[1], os.path.join(D13, '101O2031.RAW'))
+                 and len(f50) == 2 and all(mismos_pixeles(x, os.path.join(D13, o)) for x, o in zip(f50, ('101O2033.RAW', '101O2034.RAW'))),
+                 'y cada DNG lleva los píxeles de su RAW')
+
+        # estado ilegible
+        bueno = open(estado).read()
+        open(estado, 'w').write(bueno[:len(bueno) // 2])
+        n_dng = sum(len(fs) for _, _, fs in os.walk(destino))
+        c4, s4 = correr()
+        chequear(c4 == 1 and '--base' in s4 and sum(len(fs) for _, _, fs in os.walk(destino)) == n_dng and open(estado).read() == bueno[:len(bueno) // 2],
+                 'estado ilegible: no reconvierte el vault, lo dice y no lo pisa')
+        correr('--base')
+        chequear(json.load(open(estado)) == json.loads(bueno), '--base lo rehace')
+
+        # vault que no se deja leer
+        os.chmod(m531, 0)
+        try:
+            chequear(portero_arranca(), 'portero: una carpeta que no se deja leer la decide Python (no se calla)')
+            c5, s5 = correr()
+            chequear('no se puede leer' in s5 and 'Traceback' not in s5, 'y Python lo deja en el registro')
+        finally:
+            os.chmod(m531, 0o755)
+        chequear(huella(vault) == antes_vault, 'el vault sigue idéntico (SHA-256)')
         informe['salida'] = huella(destino)
     finally:
         p = subprocess.run([PY, os.path.join(AQUI, 'instalar_auto.py'), '--quitar', '--label', LABEL], capture_output=True, text=True)

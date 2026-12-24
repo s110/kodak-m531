@@ -12,6 +12,13 @@ Cómo puede fallar (escrito antes de la prueba):
   7. Girar cambia sólo el DNG y deja el JPG con otra orientación, o la vista previa no cambia.
   8. "Importar de la SD" escribe en la SD, no devuelve los DNG nuevos, o reconvierte lo ya importado.
   9. La vista previa no corresponde a lo que macOS muestra del DNG.
+ 10. Otra foto con el mismo número (otra tarjeta) y sin JPG se convierte con el JPG de la anterior, o pisa su DNG.
+ 11. Muere un proceso de conversión (falta memoria) y desde ahí no se convierte nada más.
+ 12. La importación falla de un modo no previsto y queda "en curso" para siempre: no se puede volver a importar.
+ 13. Se expulsa la SD a mitad de una importación.
+ 14. Giros simultáneos de la misma foto: se pierde alguno, o DNG y JPG quedan distintos.
+ 15. La página: el conversor se cierra a mitad de una conversión y la tarjeta queda "convirtiendo"; se recarga a mitad
+     de una importación y no la sigue; al girar dos veces seguidas la vista del primer giro llega después y se queda.
 Artefacto: work/e2e_conversor/reporte.json y hoja.jpg (las vistas previas que sirvió la página).
 uso: .venv/bin/python tools/e2e_conversor.py
 """
@@ -21,6 +28,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,6 +42,10 @@ from PIL import Image
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(AQUI)
+sys.path.insert(0, AQUI)
+import m531raw  # noqa: E402
+import orientacion  # noqa: E402
+
 DUMP = os.path.join(RAIZ, 'dump')
 OUT = os.path.join(RAIZ, 'work', 'e2e_conversor')
 
@@ -81,8 +93,73 @@ class Cliente:
             except Exception:
                 return e.code, b
 
-    def subir(self, nombre, datos):
-        return self.pedir('/api/subir', datos, cab={'X-Nombre': urllib.request.quote(nombre)})
+    def subir(self, nombre, datos, lote):
+        return self.pedir('/api/subir', datos, cab={'X-Nombre': urllib.request.quote(nombre), 'X-Lote': lote})
+
+
+def pagina(c, d13, destino, copias):
+    """15. La página de verdad, en Chrome sin ventana."""
+    from playwright.sync_api import sync_playwright
+    foto = [os.path.join(d13, n) for n in ('101O2035.RAW', '101_2035.JPG')]
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(channel='chrome', headless=True)
+        try:
+            pag = chrome.new_page()
+            errores = []
+            pag.on('pageerror', lambda e: errores.append(str(e)))
+            pag.goto(c.base + '/')
+            pag.set_input_files('#elegir', foto)
+            pag.wait_for_selector('.foto .marco img', timeout=60_000)
+            # la vista del primer giro se retrasa: llega después de la del segundo
+            visto = []
+
+            def vista(ruta):
+                visto.append(ruta.request.url)
+                if len(visto) == 1:
+                    pag.wait_for_timeout(2500)
+                ruta.continue_()
+            giro0 = int(pag.get_attribute('.foto .marco img', 'src').rsplit('-', 1)[1])
+            pag.route('**/api/vista*', vista)
+            for _ in range(2):
+                pag.click('.foto [data-a="izq"]')
+                pag.wait_for_function('!document.querySelector(".foto [data-a=izq]").disabled')
+            pag.wait_for_timeout(6000)
+            pag.unroute('**/api/vista*')
+            fin = int(pag.get_attribute('.foto .marco img', 'src').rsplit('-', 1)[1])
+            chequear(len(visto) == 2 and fin == (giro0 + 2) % 4, f'girar dos veces: queda la vista del último giro ({giro0} → {fin})')
+
+            # recargar a mitad de una importación (con las copias y los DNG borrados, hay qué importar)
+            shutil.rmtree(copias)
+            for d in os.listdir(destino):
+                for n in ('101_2030.DNG', '101_2031.DNG'):
+                    if os.path.exists(os.path.join(destino, d, n)):
+                        os.remove(os.path.join(destino, d, n))
+            pag.click('#importar')
+            pag.wait_for_function('document.querySelector("#importar").textContent.startsWith("Importando")')
+            pag.reload()
+            try:
+                pag.wait_for_function('document.querySelector("#importar").textContent.startsWith("Importando")', timeout=6000)
+                sigue = pag.is_disabled('#expulsar')
+                pag.wait_for_function('document.querySelectorAll(".foto .marco img").length === 2', timeout=60_000)
+            except Exception:
+                sigue = False
+            chequear(sigue, 'recargar a mitad de una importación: la página la sigue y enseña las fotos')
+            while c.pedir('/api/importar')[1]['corriendo']:
+                time.sleep(0.2)
+
+            # el conversor deja de contestar a mitad de una conversión (cerrado: la conexión se corta)
+            pag.reload()
+            pag.route('**/api/convertir', lambda ruta: ruta.abort('connectionfailed'))
+            pag.set_input_files('#elegir', foto)
+            try:
+                pag.wait_for_selector('.foto .err', timeout=20_000)
+                queda = pag.inner_text('.foto .err')
+            except Exception:
+                queda = None
+            chequear(queda, f'el conversor se cierra a mitad de una conversión: la tarjeta lo dice ({queda})')
+            chequear(not errores, f'la página no lanza errores ({errores[:2]})')
+        finally:
+            chrome.close()
 
 
 def main():
@@ -127,10 +204,11 @@ def main():
         chequear(st == 200 and est['sd'] and est['sd_raw'] == 2, f'estado ve la SD con 2 RAW ({est})')
 
         # 3. nombres y vacíos
-        st, r = c.subir('../../evil.RAW', b'x' * 100)
+        st, r = c.subir('../../evil.RAW', b'x' * 100, 'a')
         chequear(st == 400, f'nombre ajeno a la M531 → 400 ({r})')
-        st, r = c.subir('101_2029.JPG', b'')
+        st, r = c.subir('101_2029.JPG', b'', 'a')
         chequear(st == 400, 'JPG vacío → 400 (la página sigue con el RAW)')
+        chequear(c.subir('101O2029.RAW', b'x', '../fuera')[0] == 400, 'lote con una ruta → 400')
 
         # subidas: M4L con JPG (2037), M4L sin JPG (2029), M4L con JPG truncado (2032), P8 con JPG (raw10/1988)
         casos = {
@@ -142,14 +220,14 @@ def main():
         for n, (raw, jpg, corte) in casos.items():
             if jpg and os.path.exists(jpg):
                 datos = open(jpg, 'rb').read()
-                chequear(c.subir(os.path.basename(jpg), datos[:corte] if corte else datos)[0] == 200, f'sube {os.path.basename(jpg)}')
-            chequear(c.subir(n, open(raw, 'rb').read())[0] == 200, f'sube {n}')
-        chequear(c.pedir('/api/convertir', {'nombre': '101O7777.RAW'})[0] == 400, 'convertir un RAW no subido → 400')
+                chequear(c.subir(os.path.basename(jpg), datos[:corte] if corte else datos, n[4:8])[0] == 200, f'sube {os.path.basename(jpg)}')
+            chequear(c.subir(n, open(raw, 'rb').read(), n[4:8])[0] == 200, f'sube {n}')
+        chequear(c.pedir('/api/convertir', {'nombre': '101O7777.RAW', 'lote': '7777'})[0] == 400, 'convertir un RAW no subido → 400')
 
         # 4. tres a la vez, como la página
         t0 = time.time()
         with cf.ThreadPoolExecutor(3) as ex:
-            res = dict(zip(casos, ex.map(lambda n: c.pedir('/api/convertir', {'nombre': n, 'balance': 'auto', 'rotar': 'no'}), casos)))
+            res = dict(zip(casos, ex.map(lambda n: c.pedir('/api/convertir', {'nombre': n, 'lote': n[4:8], 'balance': 'auto', 'rotar': 'no'}), casos)))
         informe['segundos_4_conversiones'] = round(time.time() - t0, 1)
         dia = os.listdir(destino)
         chequear(len(dia) == 1, f'una carpeta del día en el destino ({dia})')
@@ -209,10 +287,53 @@ def main():
         vistas = [Image.open(io.BytesIO(c.pedir('/api/vista?que=dng&dng=' + urllib.request.quote(informe[n]['dng']))[1]))
                   for n in casos if n in informe]
 
+        # 14. giros a la vez
+        antes_g = g['giro']
+        with cf.ThreadPoolExecutor(9) as ex:
+            list(ex.map(lambda _: c.pedir('/api/girar', {'dng': r37['dng'], 'sentido': 'izq'}), range(9)))
+        etqs = [orientacion.leer_etiqueta(os.path.join(destino, r37['dng'][:-4] + e)) for e in ('.DNG', '.JPG')]
+        quiere = (antes_g + 9) % 4
+        chequear(etqs == [m531raw._ETIQUETA_GIRO[quiere], m531raw._ETIQUETA_GIRO[(quiere - 1) % 4]],
+                 f'nueve giros a la vez cuentan los nueve, en el DNG y en el JPG ({etqs})')
+
+        # 10. el mismo número, otra foto, sin JPG
+        primero = os.path.join(destino, r37['dng'])
+        h37 = hashlib.sha256(open(primero, 'rb').read()).hexdigest()
+        c.subir('101O2037.RAW', open(os.path.join(d13, '101O2034.RAW'), 'rb').read(), 'otra')
+        st, r = c.pedir('/api/convertir', {'nombre': '101O2037.RAW', 'lote': 'otra', 'balance': 'auto', 'rotar': 'no'})
+        chequear(st == 200 and r['jpg'] is False and not os.path.exists(os.path.join(destino, r['dng'][:-4] + '.JPG')),
+                 f'otra foto con el mismo número y sin JPG no toma el JPG de la anterior ({r["dng"]})')
+        chequear(r['dng'] != r37['dng'] and hashlib.sha256(open(primero, 'rb').read()).hexdigest() == h37, 'y no pisa su DNG')
+        # la misma foto otra vez sí se reconvierte en su sitio, y su JPG queda como el DNG
+        c.subir('101O2037.RAW', open(os.path.join(d13, '101O2037.RAW'), 'rb').read(), 'misma')
+        st, r = c.pedir('/api/convertir', {'nombre': '101O2037.RAW', 'lote': 'misma', 'balance': 'auto', 'rotar': 'no'})
+        etqs = [orientacion.leer_etiqueta(os.path.join(destino, r37['dng'][:-4] + e)) for e in ('.DNG', '.JPG')]
+        chequear(st == 200 and r['dng'] == r37['dng'] and etqs == [1, 6], f'la misma foto se reconvierte en su sitio, con su JPG igual ({r.get("dng")}, {etqs})')
+
+        # 11. muere un proceso de conversión
+        hijos = subprocess.run(['pgrep', '-P', str(srv.pid), '-f', 'spawn_main'], capture_output=True, text=True).stdout.split()
+        for h in hijos:
+            os.kill(int(h), signal.SIGKILL)
+        time.sleep(0.5)
+        c.subir('101O2029.RAW', open(os.path.join(d13, '101O2029.RAW'), 'rb').read(), 'tras')
+        st, r = c.pedir('/api/convertir', {'nombre': '101O2029.RAW', 'lote': 'tras', 'balance': 'auto', 'rotar': 'no'})
+        chequear(hijos and st == 200 and r.get('ok'), f'muertos los {len(hijos)} procesos de conversión, la siguiente foto se convierte ({r.get("error", "")})')
+
+        # 12. una carpeta del destino que no se deja leer
+        cerrada = os.path.join(destino, 'cerrada')
+        os.mkdir(cerrada, 0)
+        c.pedir('/api/importar', {'balance': 'auto', 'rotar': 'no'})
+        time.sleep(0.5)
+        os.chmod(cerrada, 0o755)
+        os.rmdir(cerrada)
+        chequear(c.pedir('/api/importar')[1]['corriendo'] is False, 'una importación que falla al empezar no queda en curso para siempre')
+
         # 8. importar de la SD
         st, r = c.pedir('/api/importar', {'balance': 'auto', 'rotar': 'no'})
         chequear(st == 200 and r['ok'], 'arranca la importación')
         chequear(c.pedir('/api/importar', {'balance': 'auto'})[0] == 400, 'una segunda importación a la vez → 400')
+        st, r = c.pedir('/api/expulsar', {})
+        chequear(st == 400 and 'importación' in r['error'], f'expulsar durante la importación → 400 ({r["error"]})')
         for _ in range(600):
             st, imp = c.pedir('/api/importar')
             if not imp['corriendo']:
@@ -243,6 +364,8 @@ def main():
             v.thumbnail((310, 310))
             hoja.paste(v, ((i % 3) * 320 + 5, (i // 3) * 320 + 5))
         hoja.save(os.path.join(OUT, 'hoja.jpg'), quality=85)
+
+        pagina(c, d13, destino, copias)
     finally:
         srv.terminate()
         try:

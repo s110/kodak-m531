@@ -12,6 +12,7 @@ Para el uso diario con la SD está ./importar (tools/importar_sd.py), que ademá
 - Deja un resumen.json con formato, balance y errores por archivo.
 No escribe nada en la carpeta de origen.
 """
+import contextlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import sys
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
+import importar_sd  # noqa: E402
 import m531raw  # noqa: E402
 import orientacion  # noqa: E402
 
@@ -32,6 +34,7 @@ def main():
         sys.exit(__doc__)
     origen, destino = args
     os.makedirs(destino, exist_ok=True)
+    importar_sd.limpiar_parciales(destino)
     resumen, notas = [], {}
     raws = sorted(f for f in os.listdir(origen) if re.fullmatch(r'\d{3}O\d{4}\.RAW', f, re.I))
     for f in raws:
@@ -47,9 +50,11 @@ def main():
         if os.path.exists(jpg) and os.path.getsize(jpg) > 10_000:
             shutil.copy2(jpg, destino)
             copia = os.path.join(destino, os.path.basename(jpg))
-        p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', os.path.join(origen, f), '-o', dng],
-                           capture_output=True, text=True)
+        p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', os.path.join(origen, f),
+                            '-o', importar_sd.parcial(dng)], capture_output=True, text=True)
         if p.returncode:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(importar_sd.parcial(dng))
             item.update(estado='error', error=p.stderr.strip()[-300:])
             if copia:                                    # sin DNG: el JPG se decide solo
                 d = orientacion.decidir_jpg(copia)
@@ -60,6 +65,8 @@ def main():
             if copia:
                 m531raw.orientar(copia, info['giro'])    # el JPG, igual que su DNG
             notas[f'{f[:3]}_{num}'] = info['orientacion_auto']
+            orientacion.anotar(destino, {f'{f[:3]}_{num}': info['orientacion_auto']})
+            os.replace(importar_sd.parcial(dng), dng)    # al final: si está el DNG, la foto está completa
             item['orientacion'] = info['orientacion_auto']
             item.update(estado='ok', formato=f"{info['packing']} {info['ancho']}x{info['alto']}",
                         cfa=info['cfa'], balance=info.get('balance'), neutro=info.get('neutro'),

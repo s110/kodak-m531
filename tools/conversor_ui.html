@@ -132,6 +132,7 @@ const CLAVE = k => 'm531_' + k + (k === 'rotar' ? '_v2' : '');
 const $ = s => document.querySelector(s);
 const fichas = new Map();          // clave (número) → {el, datos}
 let pendientes = 0, hechos = 0, fallos = 0;
+const SIN_SERVIDOR = 'el conversor no contesta: vuelve a abrirlo';
 
 const ICON = {
   izq: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v6h6"/></svg>',
@@ -139,10 +140,11 @@ const ICON = {
   abrir: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
 };
 
-async function api(ruta, cuerpo, extra = {}) {
+async function api(ruta, cuerpo, extra = {}) {    // no lanza: si el conversor ya no está, vuelve { ok: false }
   const r = await fetch(ruta, { method: cuerpo === undefined ? 'GET' : 'POST',
     headers: { 'X-Token': TOKEN, ...(cuerpo instanceof Blob ? {} : { 'Content-Type': 'application/json' }), ...extra },
-    body: cuerpo === undefined ? undefined : (cuerpo instanceof Blob ? cuerpo : JSON.stringify(cuerpo)) });
+    body: cuerpo === undefined ? undefined : (cuerpo instanceof Blob ? cuerpo : JSON.stringify(cuerpo)) }).catch(() => null);
+  if (!r || r.status === 403) return { ok: false, caido: true, error: SIN_SERVIDOR };   // 403: es otro, ya reabierto
   const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
   if (!r.ok && j.ok === undefined) j.ok = false;
   return j;
@@ -172,6 +174,7 @@ function contar() {
 function tarjeta(clave, titulo) {
   let f = fichas.get(clave);
   if (f) {                          // la misma foto otra vez: se reconvierte en su tarjeta
+    f.vista = null;
     f.el.querySelector('.marco').innerHTML = '<div class="cargando"></div><span class="estado">en cola</span>';
     f.el.querySelectorAll('.ic').forEach(b => b.disabled = true);
     return f;
@@ -185,14 +188,15 @@ function tarjeta(clave, titulo) {
     <button class="ic" data-a="abrir" title="Abrir en Vista Previa" disabled>${ICON.abrir}</button></div>`;
   el.querySelector('.n').textContent = titulo;
   $('#rejilla').prepend(el);
-  f = { el, datos: null };
+  f = { el, datos: null, vista: null, trabajo: Promise.resolve() };
   fichas.set(clave, f);
   el.querySelector('.pie').addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || !f.datos) return;
     if (b.dataset.a === 'abrir') return api('/api/abrir', { que: 'vista', dng: f.datos.dng });
-    b.disabled = true;
+    const giros = el.querySelectorAll('[data-a="izq"], [data-a="der"]');
+    giros.forEach(x => x.disabled = true);
     const r = await api('/api/girar', { dng: f.datos.dng, sentido: b.dataset.a });
-    b.disabled = false;
+    giros.forEach(x => x.disabled = false);
     if (r.ok) mostrar(clave, r); else aviso(r.error);
   });
   el.querySelector('.marco').addEventListener('click', () => f.datos && ampliar(f.datos));
@@ -206,8 +210,10 @@ function mostrar(clave, d) {
   const f = fichas.get(clave); f.datos = Object.assign(f.datos || {}, d);
   const m = f.el.querySelector('.marco');
   const img = new Image(); img.alt = d.nombre; img.src = vistaURL(f.datos);
-  img.onerror = () => { m.innerHTML = '<span class="etq">sin vista previa</span>'; };
+  f.vista = img;                    // sólo pinta la última pedida: al girar dos veces la primera puede llegar después
+  img.onerror = () => { if (f.vista !== img) return; m.innerHTML = '<span class="etq">sin vista previa</span>'; };
   img.onload = () => {
+    if (f.vista !== img) return;
     m.replaceChildren(img); const e = document.createElement('span'); e.className = 'etq'; e.textContent = 'DNG'; m.append(e);
     if (f.datos.duda) {             // la orientación no quedó clara: se avisa, con los botones de girar al lado
       const q = document.createElement('span'); q.className = 'etq duda'; q.textContent = '¿orientación?';
@@ -224,6 +230,7 @@ function mostrar(clave, d) {
 }
 function fallo(clave, msg) {
   const f = fichas.get(clave);
+  f.vista = null;
   f.el.querySelector('.marco').innerHTML = '<span class="etq">error</span>';
   const m = f.el.querySelector('.m'); m.className = 'err'; m.textContent = msg;
 }
@@ -280,17 +287,20 @@ function recibir(archivos) {
     if (!O) continue;
     n++;
     tarjeta(clave, g.titulo); estado(clave, 'en cola');
-    encolar(async () => {
+    const lote = crypto.randomUUID();   // lo que se sube para esta foto esta vez; no se mezcla con otra subida
+    const ficha = fichas.get(clave);
+    const convertir = async () => {
       estado(clave, 'subiendo');
-      if (g.jpg && g.jpg.size) await api('/api/subir', g.jpg, { 'X-Nombre': encodeURIComponent(g.jpg.name) });
-      for (const f of g.raws) {
-        const r = await api('/api/subir', f, { 'X-Nombre': encodeURIComponent(f.name) });
+      for (const f of [...(g.jpg && g.jpg.size ? [g.jpg] : []), ...g.raws]) {
+        const r = await api('/api/subir', f, { 'X-Nombre': encodeURIComponent(f.name), 'X-Lote': lote });
         if (!r.ok) { fallos++; return fallo(clave, r.error); }
       }
       estado(clave, 'convirtiendo');
-      const r = await api('/api/convertir', { nombre: O.name, ...opc });
+      const r = await api('/api/convertir', { nombre: O.name, lote, ...opc });
       if (r.ok) { hechos++; mostrar(clave, r); } else { fallos++; fallo(clave, r.error); }
-    });
+    };
+    // la misma foto soltada otra vez espera a que acabe la anterior: la tarjeta queda con la última
+    encolar(() => ficha.trabajo = ficha.trabajo.then(convertir));
   }
   if (!n) aviso(ignorados ? 'No hay RAW de la M531 (101O####.RAW) entre esos archivos' : 'Nada que convertir');
 }
@@ -311,25 +321,30 @@ document.addEventListener('drop', async e => {
 // ---- SD
 let sdHay = false, importando = false;
 async function sondear() {
-  const s = await api('/api/estado').catch(() => null);
+  const s = await api('/api/estado');
   const p = $('#sd');
-  if (!s) { p.className = 'pill'; p.querySelector('span').textContent = 'conversor cerrado: vuelve a abrirlo'; return; }
+  if (s.caido) { p.className = 'pill'; p.querySelector('span').textContent = 'conversor cerrado: vuelve a abrirlo'; return; }
   sdHay = s.sd;
   p.className = 'pill' + (s.sd ? ' on' : '');
   p.querySelector('span').textContent = s.sd ? `SD conectada · ${s.sd_raw} RAW` : 'sin SD';
   $('#importar').disabled = !s.sd || importando;
   $('#expulsar').disabled = !s.sd || importando;
+  if (s.importando && !importando) seguirImportacion();   // la página se recargó a mitad de una importación
 }
 setInterval(sondear, 4000); sondear();
 
 $('#importar').addEventListener('click', async () => {
   const r = await api('/api/importar', opc);
   if (!r.ok) return aviso(r.error);
+  if (!importando) seguirImportacion();
+});
+function seguirImportacion() {
   importando = true; $('#importar').disabled = $('#expulsar').disabled = true;
   $('#importar').textContent = 'Importando…';
   const reg = $('#registro'); reg.hidden = false; reg.open = true;
   const tick = async () => {
     const s = await api('/api/importar');
+    if (s.caido) { importando = false; $('#importar').textContent = 'Importar de la SD'; return aviso(SIN_SERVIDOR); }
     reg.querySelector('pre').textContent = (s.lineas || []).join('\n');
     if (s.corriendo) return setTimeout(tick, 700);
     importando = false; $('#importar').textContent = 'Importar de la SD'; sondear();
@@ -339,7 +354,7 @@ $('#importar').addEventListener('click', async () => {
     if (!s.codigo) reg.open = false;
   };
   tick();
-});
+}
 $('#expulsar').addEventListener('click', async () => {
   const r = await api('/api/expulsar', {}); aviso(r.ok ? 'SD expulsada: ya puedes sacarla' : r.error); sondear();
 });
