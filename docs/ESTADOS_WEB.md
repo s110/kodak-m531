@@ -83,15 +83,16 @@ Dueño: `visor`. Estados: `cerrado`, `abierto(clave, dng | jpg)`. Transición: `
 |---|---|---|
 | `cerrado` | abrir una tarjeta `lista` | `abierto(dng)` |
 | `cerrado` | abrir una tarjeta en otro estado | (igual) |
-| `abierto(dng)` | espacio, si la foto tiene JPG | `abierto(jpg)` |
-| `abierto(jpg)` | espacio | `abierto(dng)` |
+| `abierto(dng)` | espacio o su botón, si la foto tiene JPG | `abierto(jpg)` |
+| `abierto(jpg)` | espacio o su botón | `abierto(dng)` |
 | `abierto` | Esc o clic | `cerrado` |
 | `abierto` | su tarjeta deja de estar `lista` (se soltó otra vez) | `cerrado` |
 | `abierto` | su tarjeta gira | (igual; se repinta con la foto nueva) |
 
 Lo que el visor toma prestado y suelta cada vez que repinta: el revelado pendiente (se cancela) y la URL del JPG
 (se revoca). Invariantes: el visor abierto enseña una foto `lista`; como mucho una URL viva, y sólo mientras se
-ve el JPG; con el visor abierto, Esc y espacio no llegan a lo que hay debajo.
+ve el JPG; con el visor abierto, Esc, espacio y Tab no llegan a lo que hay debajo; al
+cerrar, el foco vuelve a quien lo abrió.
 
 ## 7. URL de objeto
 
