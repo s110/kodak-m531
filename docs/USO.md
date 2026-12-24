@@ -86,7 +86,7 @@ navegador:
 - Una foto con la etiqueta naranja **¿orientación?** es una que no quedó clara (también las que convirtió el
   agente o `./importar`): sale con el giro más probable; si está mal, gírala, y si está bien no hay que hacer nada.
 - En cada foto: ↺ ↻ giran DNG y JPG (sólo cambia la etiqueta, sin recomprimir); el tercer botón la abre en
-  Vista Previa; clic en la foto la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
+  Vista Previa; clic en la foto (o Tab hasta ella e Intro) la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
 - **Abrir carpeta** / **Abrir en darktable**: la carpeta del día.
 
 Sólo escucha en el propio Mac (127.0.0.1) con un token por sesión, nunca escribe en la SD y se cierra sola
@@ -101,7 +101,8 @@ política CSP) y funciona sin red una vez cargada.
 - Suelta los RAW con sus JPG, o **Elegir carpeta** con la carpeta `DCIM` de la tarjeta: empareja cada
   `101O####.RAW` con su `101_####.JPG` (y con `101B####.RAW` si lo hay) e ignora lo demás.
 - **Balance** *Auto* / *Cámara*, **Giro** *Apaisada* / *Como el JPG*; ↺ ↻ giran
-  DNG y JPG cambiando sólo la etiqueta; clic amplía y la barra espaciadora alterna DNG / JPG.
+  DNG y JPG cambiando sólo la etiqueta; clic (o Intro sobre la foto) amplía, y la barra espaciadora o el botón del
+  visor alternan DNG / JPG.
 - **La página no decide la orientación.** La versión de escritorio la saca del contenido con Vision de macOS,
   que un navegador no tiene; aquí todas las fotos salen según el ajuste *Giro* y cada una se endereza con ↺ ↻
   (la página lo dice al pie). Es la única diferencia con el escritorio: con el mismo giro, el DNG es el mismo.

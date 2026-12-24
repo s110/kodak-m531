@@ -19,6 +19,11 @@ Cómo puede fallar (escrito antes de la prueba):
  14. Giros simultáneos de la misma foto: se pierde alguno, o DNG y JPG quedan distintos.
  15. La página: el conversor se cierra a mitad de una conversión y la tarjeta queda "convirtiendo"; se recarga a mitad
      de una importación y no la sigue; al girar dos veces seguidas la vista del primer giro llega después y se queda.
+ 16. Sin ratón no se puede ampliar una foto, o al cerrar el foco se pierde; el visor queda en negro mientras se revela
+     la vista grande; con él abierto, espacio llega a la zona de soltar y abre el selector de archivos.
+ 17. Un clic en el rótulo «Balance» o «Giro» cambia el ajuste; arrastrar un texto de la página cuenta como archivos.
+ 18. Al importar muchas fotos se revelan todas a la vez (unos 550 MB cada una), también las que no están a la vista.
+ 19. Se mata el conversor y sus procesos de conversión se quedan ocupando memoria.
 Artefacto: work/e2e_conversor/reporte.json y hoja.jpg (las vistas previas que sirvió la página).
 uso: .venv/bin/python tools/e2e_conversor.py
 """
@@ -97,7 +102,7 @@ class Cliente:
         return self.pedir('/api/subir', datos, cab={'X-Nombre': urllib.request.quote(nombre), 'X-Lote': lote})
 
 
-def pagina(c, d13, destino, copias):
+def pagina(c, d13, destino, copias, srv):
     """15. La página de verdad, en Chrome sin ventana."""
     from playwright.sync_api import sync_playwright
     foto = [os.path.join(d13, n) for n in ('101O2035.RAW', '101_2035.JPG')]
@@ -127,6 +132,71 @@ def pagina(c, d13, destino, copias):
             pag.unroute('**/api/vista*')
             fin = int(pag.get_attribute('.foto .marco img', 'src').rsplit('-', 1)[1])
             chequear(len(visto) == 2 and fin == (giro0 + 2) % 4, f'girar dos veces: queda la vista del último giro ({giro0} → {fin})')
+
+            # 16. ampliar con el teclado; la vista grande tarda
+            selector = []
+            pag.on('filechooser', lambda x: selector.append(1))
+            pag.focus('.foto [data-a="izq"]')
+            pag.keyboard.press('Shift+Tab')
+            pag.keyboard.press('Enter')
+            ancho = 'document.querySelector("#visor.on img") && document.querySelector("#visor.on img").naturalWidth'
+            alto = 'document.querySelector("#visor.on img") && document.querySelector("#visor.on img").naturalHeight'
+            try:
+                pag.wait_for_function(ancho, timeout=4000)
+                antes = max(pag.evaluate(ancho), pag.evaluate(alto))
+                pag.wait_for_function(f'Math.max({ancho}, {alto}) === 2400', timeout=30_000)
+                pag.keyboard.press('Tab')
+                pag.keyboard.press('Space')
+                pag.wait_for_function('document.querySelector("#visor.on div").textContent.includes("JPG de la cámara")', timeout=3000)
+                pag.keyboard.press('Escape')
+                foco = pag.evaluate('[document.querySelector("#visor").classList.contains("on"), document.activeElement.className]')
+            except Exception as e:
+                antes, foco = None, str(e)[:200]
+            chequear(antes == 900 and foco == [False, 'marco'] and not selector,
+                     f'ampliar con el teclado: la miniatura mientras llega la grande, espacio pasa al JPG y Esc devuelve el foco ({antes}, {foco}, {selector})')
+
+            # 17. rótulos y arrastre de algo que no son archivos
+            pag.click('[data-opc="balance"] [data-v="camara"]')
+            pag.locator('.opc').get_by_text('Balance').first.click(position=dict(x=5, y=8))
+            queda = pag.get_attribute('[data-opc="balance"] [aria-pressed="true"]', 'data-v')
+            zona = pag.evaluate("""() => { const dt = new DataTransfer(); dt.setData('text/plain', 'hola');
+                document.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+                return document.querySelector('#zona').classList.contains('sobre'); }""")
+            chequear(queda == 'camara' and not zona, f'un clic en el rótulo no cambia el ajuste ({queda}) y arrastrar un texto no ilumina la zona ({zona})')
+            pag.click('[data-opc="balance"] [data-v="auto"]')
+
+            # 18. treinta fotos importadas de golpe
+            dia = next(d for d in sorted(os.listdir(destino)) if os.path.exists(os.path.join(destino, d, '101_2035.DNG')))
+            muchas = []
+            for i in range(30):
+                rel = os.path.join(dia, f'101_{5000 + i}.DNG')
+                os.link(os.path.join(destino, dia, '101_2035.DNG'), os.path.join(destino, rel))
+                muchas.append(dict(dng=rel, nombre=os.path.basename(rel), v=1, giro=0, jpg=False, duda=False, motivo=''))
+            pag.route('**/api/importar', lambda ruta: ruta.fulfill(json=dict(ok=True) if ruta.request.method == 'POST' else
+                                                                   dict(corriendo=False, codigo=0, lineas=[], dngs=muchas)))
+            pedidas, a_la_vez = [], 0
+            pag.on('request', lambda q: pedidas.append(q.url) if 'dng=' in q.url and '_50' in q.url else None)
+            pag.click('#importar')
+            a_la_vista = """() => { const f = [...document.querySelectorAll('.foto')].filter(x => x.getBoundingClientRect().top < innerHeight);
+                return f.length > 1 && f.every(x => x.querySelector('.marco img')); }"""
+            for _ in range(600):
+                h = subprocess.run(['pgrep', '-P', str(srv), 'sips'], capture_output=True, text=True).stdout.split()
+                a_la_vez = max(a_la_vez, len(h))
+                if pag.evaluate(a_la_vista):
+                    break
+                pag.wait_for_timeout(50)
+            chequear(pag.evaluate(a_la_vista) and a_la_vez <= 2 and len(pedidas) < 30,
+                     f'30 fotos de golpe: se revelan las que están a la vista ({len(pedidas)} pedidas), {a_la_vez} a la vez')
+            pag.locator('.foto').last.scroll_into_view_if_needed()
+            try:
+                pag.wait_for_function('document.querySelector(".foto:last-child .marco img")', timeout=30_000)
+                ultima = True
+            except Exception:
+                ultima = False
+            chequear(ultima, 'al bajar hasta la última, su vista llega')
+            pag.unroute('**/api/importar')
+            for d in muchas:
+                os.remove(os.path.join(destino, d['dng']))
 
             # recargar a mitad de una importación (con las copias y los DNG borrados, hay qué importar)
             shutil.rmtree(copias)
@@ -365,7 +435,20 @@ def main():
             hoja.paste(v, ((i % 3) * 320 + 5, (i // 3) * 320 + 5))
         hoja.save(os.path.join(OUT, 'hoja.jpg'), quality=85)
 
-        pagina(c, d13, destino, copias)
+        pagina(c, d13, destino, copias, srv.pid)
+
+        # 19. SIGKILL: el sistema se queda sin memoria, o Forzar salida
+        hijos = subprocess.run(['pgrep', '-P', str(srv.pid), '-f', 'spawn_main'], capture_output=True, text=True).stdout.split()
+        srv.kill()
+        for _ in range(50):
+            vivos = [h for h in hijos if subprocess.run(['ps', '-p', h], capture_output=True).returncode == 0]
+            if not vivos:
+                break
+            time.sleep(0.1)
+        chequear(hijos and not vivos, f'al matar el conversor se van sus {len(hijos)} procesos de conversión (quedan {len(vivos)})')
+        for h in vivos:
+            os.kill(int(h), signal.SIGKILL)
+        os.remove(estado)
     finally:
         srv.terminate()
         try:

@@ -119,6 +119,9 @@ function crearVista(t: Tarjeta): VistaTarjeta {
   });
   const marco = $('.marco', el);
   marco.addEventListener('click', () => eventoVisor({ tipo: 'abrir', clave }));
+  marco.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); eventoVisor({ tipo: 'abrir', clave }); }
+  });
   rejilla.prepend(el);
   return { el, marco, meta: $('.m', el), botones: [...el.querySelectorAll<HTMLButtonElement>('.ic')], pintada: null };
 }
@@ -158,6 +161,7 @@ function pintarTarjeta(t: Tarjeta): void {
   if (e.tipo !== 'lista') {
     v.pintada = null;
     delete el.dataset.giro; delete el.dataset.ms; delete el.dataset.balance;
+    for (const a of ['tabindex', 'role', 'aria-label']) marco.removeAttribute(a);
   }
   switch (e.tipo) {
     case 'cola':
@@ -170,6 +174,7 @@ function pintarTarjeta(t: Tarjeta): void {
     }
     case 'lista': {
       const f = e.foto;
+      marco.tabIndex = 0; marco.setAttribute('role', 'button'); marco.setAttribute('aria-label', `Ampliar ${f.salida}`);
       if (v.pintada !== f) { marco.replaceChildren(miniatura(f), etiqueta('etq', 'DNG')); v.pintada = f; }
       el.dataset.giro = String(f.giro); el.dataset.ms = String(f.ms); el.dataset.balance = f.balance;
       meta.textContent = meta.title = [f.formato, 'balance ' + f.balance.replace('_', ' '), f.jpg ? 'con JPG' : 'sin JPG'].join(' · ');
@@ -249,11 +254,13 @@ function pintarResumen(): void {
 
 // ---------------------------------------------------------------- visor (espacio: DNG / JPG; Esc: cerrar)
 const elVisor = $('#visor'), lienzoVisor = $<HTMLCanvasElement>('canvas', elVisor), imgVisor = $<HTMLImageElement>('img', elVisor);
-const pieVisor = $('.pie-visor', elVisor);
+const pieVisor = $('.pie-visor span', elVisor), bAlternar = $<HTMLButtonElement>('.pie-visor button', elVisor);
 /** Lo que el visor tiene en pantalla y lo que tomó prestado para pintarlo (se suelta al repintar). */
 let visorPintado: { readonly foto: FotoLista; readonly que: 'dng' | 'jpg' } | null = null;
 let visorUrl: string | null = null;
 let visorRevelado: Pedido<'revelar'> | null = null;
+/** Quién tenía el foco al abrirlo: se le devuelve al cerrar. */
+let focoPrevio: Element | null = null;
 
 function eventoVisor(e: EventoVisor): void {
   visor = transicionVisor(visor, e, tarjetas);
@@ -273,15 +280,21 @@ function pintarVisor(): void {
   if (!foto) {
     visorPintado = null;
     elVisor.classList.remove('on');
+    if (focoPrevio instanceof HTMLElement) focoPrevio.focus();
+    focoPrevio = null;
     delete elVisor.dataset.foto;
     return;
   }
+  const recienAbierto = !visorPintado;
   visorPintado = { foto, que };
   elVisor.classList.add('on');
+  if (recienAbierto) { focoPrevio = document.activeElement; elVisor.focus(); }
   elVisor.dataset.que = que;
   elVisor.dataset.foto = foto.salida;
   pieVisor.textContent = `${foto.salida} · ${que === 'dng' ? 'DNG (vista previa rápida)' : 'JPG de la cámara'}` +
     (foto.jpg ? ' · espacio: cambiar DNG / JPG' : '') + ' · Esc: cerrar';
+  bAlternar.hidden = !foto.jpg;
+  bAlternar.textContent = que === 'dng' ? 'Ver el JPG' : 'Ver el DNG';
   if (que === 'jpg' && foto.jpg) {
     visorUrl = URL.createObjectURL(new Blob([foto.jpg], { type: 'image/jpeg' }));
     imgVisor.src = visorUrl;                          // el navegador aplica la orientación del EXIF
@@ -304,10 +317,12 @@ function pintarVisor(): void {
   });
 }
 elVisor.addEventListener('click', () => eventoVisor({ tipo: 'cerrar' }));
-// En captura: con el visor abierto, Esc y espacio son suyos y no llegan a lo que haya debajo.
+bAlternar.addEventListener('click', e => { e.stopPropagation(); eventoVisor({ tipo: 'alternar' }); });
+// En captura: con el visor abierto, Esc, espacio y Tab son suyos y no llegan a lo que haya debajo.
 document.addEventListener('keydown', e => {
-  if (visor.tipo !== 'abierto' || (e.key !== 'Escape' && e.key !== ' ')) return;
+  if (visor.tipo !== 'abierto' || !['Escape', ' ', 'Tab'].includes(e.key)) return;
   e.preventDefault(); e.stopPropagation();
+  if (e.key === 'Tab') { (bAlternar.hidden ? elVisor : bAlternar).focus(); return; }    // no hay más adonde ir
   eventoVisor({ tipo: e.key === ' ' ? 'alternar' : 'cerrar' });
 }, true);
 

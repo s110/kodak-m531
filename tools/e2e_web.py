@@ -35,8 +35,10 @@ Cómo puede fallar (escrito antes del código; las máquinas de estado están en
   17. Se traba mientras convierte. La vista previa no corresponde al DNG (balance, giro, colores).
   18. El .zip, la descarga por foto o la carpeta no traen los mismos bytes que la versión de escritorio.
   19. Pide algo fuera de sus propios archivos, o la CSP de _headers le impide funcionar.
-  20. En pantalla de teléfono se desborda; en modo oscuro queda ilegible.
+  20. En pantalla de teléfono se desborda; en modo oscuro queda ilegible. Sin teclado no hay cómo ver el JPG.
   21. Lo que se publica lleva rutas personales, fotos, node_modules o fuentes sin compilar.
+  22. Sin ratón no se puede ampliar una foto; con el visor abierto, Tab e Intro llegan a la tarjeta de debajo y la
+      giran; al cerrar se pierde el foco. Un clic en el rótulo «Balance» cambia el ajuste.
 
 Cada comprobación es un comportamiento que puede fallar por su cuenta. Lo que sólo sirve para entender un
 fallo (etiquetas TIFF, píxeles, neutro, datos del análisis) va al reporte como diagnóstico, sin contar.
@@ -789,6 +791,29 @@ def escenario_base(b, informe):
     chequear('visor/tabla', pasos == [['jpg', 3216, 4288, True], ['dng', True], False, [True, 'dng']],
              'visor: espacio pasa al JPG de la cámara y vuelve al DNG, Esc cierra, y una foto sin JPG no cambia con espacio', pasos)
 
+    # todo con el teclado: ampliar, Tab (no sale del visor), Intro en su botón y Esc
+    en_foco = '(() => { const a = document.activeElement; return [a.className, a.closest(".foto")?.dataset.giro ?? null, a.textContent.trim()]; })()'
+    giro = pag.evaluate('[...document.querySelectorAll(".foto")].map(f => f.dataset.giro).join()')
+    p.tarjeta('101_1988').locator('button[data-a="izq"]').focus()
+    pasos = []
+    pag.keyboard.press('Shift+Tab')
+    pag.keyboard.press('Enter')
+    pasos.append(pag.evaluate(VISOR_ABIERTO))
+    for _ in range(3):
+        pag.keyboard.press('Tab')
+    pasos.append(pag.evaluate(en_foco)[2])
+    pag.keyboard.press('Enter')
+    pasos.append(pag.evaluate(f'[{VISOR_ABIERTO}, document.querySelector("#visor").dataset.que]'))
+    pag.keyboard.press('Escape')
+    pasos.append(pag.evaluate(en_foco)[0])
+    pasos.append(pag.evaluate('[...document.querySelectorAll(".foto")].map(f => f.dataset.giro).join()') == giro)
+    chequear('visor/teclado', pasos == [True, 'Ver el JPG', [True, 'jpg'], 'marco', True],
+             'con el teclado: Intro amplía, Tab no sale del visor, su botón pasa al JPG, Esc devuelve el foco a la foto y ninguna tarjeta gira', pasos)
+    pag.click('.seg[data-opc="balance"] button[data-v="camara"]')
+    pag.locator('.opc').get_by_text('Balance').first.click(position=dict(x=5, y=8))
+    chequear('ajustes/rotulo', pag.get_attribute('.seg[data-opc="balance"] button[data-v="camara"]', 'aria-pressed') == 'true', 'un clic en el rótulo «Balance» no cambia el ajuste')
+    pag.click('.seg[data-opc="balance"] button[data-v="auto"]')
+
     # las tres salidas, contra los bytes de la versión de escritorio
     real, problema = p.zip()
     chequear('salida/zip', problema is None and real == b.huellas['auto'], f'"Descargar todo": un .zip válido con los {len(b.huellas["auto"])} archivos de la versión de '
@@ -1078,6 +1103,14 @@ def escenario_telefono(b, informe):
              f'a 390 px de ancho no hay desborde horizontal, la tarjeta ocupa el ancho y los botones miden {m["boton"]:.0f} px', m)
     chequear('telefono/modo_oscuro', luminancia(m['fondo']) < 0.05 and m['contraste_texto'] >= 7 and m['contraste_tenue'] >= 4.5,
              f'modo oscuro legible: fondo oscuro, contraste del texto {m["contraste_texto"]}:1 y del texto secundario {m["contraste_tenue"]}:1', m)
+    p.tarjeta('101_2037').locator('.marco').tap()
+    pm.locator('#visor button').tap()
+    esperar(pm, JPG_A_LA_VISTA)
+    toques = [pm.evaluate(f'[{VISOR_ABIERTO}, document.querySelector("#visor").dataset.que]')]
+    pm.screenshot(path=os.path.join(OUT, 'telefono_visor.png'))
+    pm.touchscreen.tap(195, 60)
+    toques.append(pm.evaluate(VISOR_ABIERTO))
+    chequear('telefono/visor', toques == [[True, 'jpg'], False], 'con el dedo: tocar la foto la amplía, el botón pasa al JPG de la cámara y tocar fuera cierra', toques)
     p.cerrar()
 
 

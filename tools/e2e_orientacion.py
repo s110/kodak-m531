@@ -133,7 +133,7 @@ def hoja(filas, ruta, cols=9, lado=300):
 def medir(conjunto, trabajos, verdad, tmp):
     """trabajos = {num: (raw | None, jpg | None)}. Devuelve {num: resultado} y deja la hoja de contactos."""
     res = {}
-    with cf.ProcessPoolExecutor(3, mp_context=multiprocessing.get_context('spawn')) as ex:
+    with cf.ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as ex:
         fut = {ex.submit(convertir_de_verdad, raw, jpg, tmp): n for n, (raw, jpg) in trabajos.items() if raw}
         for f in cf.as_completed(fut):
             try:

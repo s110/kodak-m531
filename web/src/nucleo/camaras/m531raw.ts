@@ -448,21 +448,19 @@ function neutro_desde_jpg(jpg: Uint8Array | null, img: Imagen, cfa: Cfa): Vec3 |
   for (const rot of [0, -90, 90]) {
     // el JPG girado debe medir 3216 filas × 4288 columnas
     if (rot === 0 ? !(J.alto === 3216 && J.ancho === 4288) : !(J.ancho === 3216 && J.alto === 4288)) continue;
-    // jj = medias de 2×2 del JPG lineal (ya girado); B = medias de 8×8 de jj
-    const jw = J.ancho >> 1, jh = J.alto >> 1;
-    const jj = new Float64Array(jw * jh * 3);
-    for (let y = 0; y < jh; y++) for (let x = 0; x < jw; x++) {
-      const o0 = (2 * y * J.ancho + 2 * x) * 3, o1 = o0 + J.ancho * 3, k = (y * jw + x) * 3;
-      for (let c = 0; c < 3; c++) jj[k + c] = (lut[J.rgb[o0 + c]] + lut[J.rgb[o0 + 3 + c]] + lut[J.rgb[o1 + c]] + lut[J.rgb[o1 + 3 + c]]) / 4;
-    }
-    // (X, Y) de la imagen girada → (x, y) de jj. −90 = a la derecha (ROTATE_270 de PIL), 90 = a la izquierda.
-    const origen: (X: number, Y: number) => number = rot === 0 ? (X, Y) => Y * jw + X : rot === -90 ? (X, Y) => (jh - 1 - X) * jw + Y : (X, Y) => X * jw + (jw - 1 - Y);
-    const B = new Float64Array(BH * BW * 3);
+    // B = medias de bloques de 8×8 de los promedios de 2×2 del JPG lineal, ya girado. Cada promedio se usa una sola
+    // vez, así que se calcula al sumarlo: guardarlos todos eran 83 MB. o + dX·X + dY·Y = byte en J.rgb del promedio
+    // (X, Y) de la imagen girada. −90 = a la derecha (ROTATE_270 de PIL), 90 = a la izquierda.
+    const fila = J.ancho * 3, ultimaX = 6 * ((J.ancho >> 1) - 1), ultimaY = 2 * fila * ((J.alto >> 1) - 1);
+    const [o, dX, dY] = rot === 0 ? [0, 6, 2 * fila] : rot === -90 ? [ultimaY, -2 * fila, 6] : [ultimaX, 2 * fila, -6];
+    const rgb = J.rgb, B = new Float64Array(BH * BW * 3);
     for (let j = 0; j < BH; j++) for (let i = 0; i < BW; i++) {
       let s0 = 0, s1 = 0, s2 = 0;
       for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) {
-        const k = origen(8 * i + cx, 8 * j + cy) * 3;
-        s0 += jj[k]; s1 += jj[k + 1]; s2 += jj[k + 2];
+        const p = o + dX * (8 * i + cx) + dY * (8 * j + cy), q = p + fila;
+        s0 += (lut[rgb[p]] + lut[rgb[p + 3]] + lut[rgb[q]] + lut[rgb[q + 3]]) / 4;
+        s1 += (lut[rgb[p + 1]] + lut[rgb[p + 4]] + lut[rgb[q + 1]] + lut[rgb[q + 4]]) / 4;
+        s2 += (lut[rgb[p + 2]] + lut[rgb[p + 5]] + lut[rgb[q + 2]] + lut[rgb[q + 5]]) / 4;
       }
       const k = (j * BW + i) * 3;
       B[k] = s0 / 64; B[k + 1] = s1 / 64; B[k + 2] = s2 / 64;

@@ -1,6 +1,6 @@
 :root {
   --bg: #f4f2ee; --panel: #ffffff; --line: #e2ded6; --text: #1d1b18; --muted: #6f6a61;
-  --accent: #c7790a; --accent-ink: #ffffff; --ok: #2f7d4f; --err: #b3261e; --well: #ebe8e2;
+  --accent: #c7790a; --accent-ink: #1a1306; --ok: #2f7d4f; --err: #b3261e; --well: #ebe8e2;
   --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05);
   color-scheme: light dark;
 }
@@ -28,7 +28,8 @@ h1 span { font-size: 13px; font-weight: 500; color: var(--muted); }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
          border-radius: 8px; padding: 6px 12px; cursor: pointer; min-height: 32px; }
 button:hover:not(:disabled) { border-color: var(--muted); }
-button:focus-visible, #zona:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, #zona:focus-visible, .marco:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.marco:focus-visible { outline-offset: -2px; }
 button:disabled { opacity: .45; cursor: default; }
 button.prim { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
@@ -36,7 +37,7 @@ button.prim { background: var(--accent); color: var(--accent-ink); border-color:
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed="true"] { background: var(--well); color: var(--text); font-weight: 600; }
 .opc { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 12.5px; color: var(--muted); }
-.opc label { display: inline-flex; align-items: center; gap: 8px; }
+.opc > div { display: inline-flex; align-items: center; gap: 8px; }
 main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 #zona { border: 1.5px dashed var(--line); border-radius: 14px; background: var(--panel); text-align: center;
         padding: 48px 20px; transition: border-color .15s, background .15s; cursor: pointer;
@@ -75,8 +76,10 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 .nota { margin: 22px 2px 0; color: var(--muted); font-size: 12.5px; }
 #visor { position: fixed; inset: 0; background: rgba(10,10,10,.94); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 #visor.on { display: grid; }
+#visor:focus { outline: none; }
 #visor canvas, #visor img { max-width: 96vw; max-height: 88vh; object-fit: contain; }
 .pie-visor { position: fixed; bottom: 12px; left: 12px; right: 12px; text-align: center; color: #bbb; font-size: 12.5px; }
+.pie-visor button { margin-left: 8px; background: #2a2825; border-color: #55514a; color: #ece8e1; }
 #aviso { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
          padding: 8px 14px; border-radius: 9px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none;
          max-width: calc(100vw - 32px); z-index: 30; }
@@ -87,5 +90,6 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; }
   #zona { padding: 32px 14px; }
   #rejilla { grid-template-columns: 1fr; }
   .ic { width: 40px; height: 40px; }
+  .pie-visor button { display: block; margin: 8px auto 0; min-height: 40px; }
   #resumen button { flex: 1 1 auto; }
 }

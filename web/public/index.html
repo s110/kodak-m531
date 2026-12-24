@@ -21,18 +21,18 @@
     <span class="pill on" title="La conversión corre en esta página. No se sube nada a ningún servidor."><i></i><span>Tus fotos no salen de este equipo</span></span>
     <span class="sp"></span>
     <div class="opc">
-      <label>Balance
-        <span class="seg" data-opc="balance">
+      <div><span id="opc-balance">Balance</span>
+        <span class="seg" data-opc="balance" role="group" aria-labelledby="opc-balance">
           <button type="button" data-v="auto" aria-pressed="true" title="Por foto, desde el propio RAW">Auto</button>
           <button type="button" data-v="camara" aria-pressed="false" title="El que usó la cámara (preset o flash)">Cámara</button>
         </span>
-      </label>
-      <label>Giro
-        <span class="seg" data-opc="rotar">
+      </div>
+      <div><span id="opc-rotar">Giro</span>
+        <span class="seg" data-opc="rotar" role="group" aria-labelledby="opc-rotar">
           <button type="button" data-v="no" aria-pressed="true" title="Apaisada, como el sensor. La página no decide la orientación de cada foto: gírala con los botones de su tarjeta">Apaisada</button>
           <button type="button" data-v="camara" aria-pressed="false" title="Vertical, como guarda la cámara el JPG (lo gira siempre igual, se sostenga como se sostenga)">Como el JPG</button>
         </span>
-      </label>
+      </div>
     </div>
   </div>
 </header>
@@ -57,7 +57,7 @@
   <p id="nota-giro" class="nota">Orientación: la cámara no sabe cómo se sostuvo (su sensor contesta siempre lo mismo) y esta página no mira el contenido de las fotos, así que no decide: todas salen según el ajuste «Giro» y cada una se gira con los botones de su tarjeta (cambia la etiqueta del DNG y del JPG, no los píxeles). La versión de escritorio (<code>./importar</code>, <code>./conversor</code>) sí la decide, con Vision de macOS.</p>
   <noscript><p class="nota">Esta página necesita JavaScript: la conversión corre en tu navegador.</p></noscript>
 </main>
-<div id="visor" role="dialog" aria-modal="true" aria-label="Foto ampliada"><canvas></canvas><img alt="" hidden><div class="pie-visor"></div></div>
+<div id="visor" role="dialog" aria-modal="true" aria-label="Foto ampliada" tabindex="-1"><canvas></canvas><img alt="" hidden><div class="pie-visor"><span role="status"></span> <button type="button"></button></div></div>
 <div id="aviso" role="status" aria-live="polite"></div>
 </body>
 </html>

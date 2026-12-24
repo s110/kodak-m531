@@ -7,7 +7,7 @@
 <style>
 :root {
   --bg: #f4f2ee; --panel: #ffffff; --line: #e2ded6; --text: #1d1b18; --muted: #6f6a61;
-  --accent: #c7790a; --accent-ink: #ffffff; --ok: #2f7d4f; --err: #b3261e; --well: #ebe8e2;
+  --accent: #c7790a; --accent-ink: #1a1306; --ok: #2f7d4f; --err: #b3261e; --well: #ebe8e2;
   --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05);
 }
 @media (prefers-color-scheme: dark) {
@@ -32,6 +32,8 @@ h1 b { color: var(--accent); }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
          border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--muted); }
+button:focus-visible, #zona:focus-visible, .marco:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.marco:focus-visible { outline-offset: -2px; }
 button:disabled { opacity: .45; cursor: default; }
 button.prim { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
@@ -39,7 +41,7 @@ button.prim { background: var(--accent); color: var(--accent-ink); border-color:
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed="true"] { background: var(--well); color: var(--text); font-weight: 600; }
 .opc { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 12.5px; color: var(--muted); }
-.opc label { display: inline-flex; align-items: center; gap: 8px; }
+.opc > div { display: inline-flex; align-items: center; gap: 8px; }
 main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 #zona { border: 1.5px dashed var(--line); border-radius: 14px; background: var(--panel); text-align: center;
         padding: 56px 20px; transition: border-color .15s, background .15s; cursor: pointer; }
@@ -53,7 +55,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 #rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .foto { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow);
         display: flex; flex-direction: column; }
-.marco { position: relative; aspect-ratio: 4 / 3; background: var(--well); display: grid; place-items: center; cursor: zoom-in; }
+.marco { position: relative; aspect-ratio: 4 / 3; background: var(--well); display: grid; place-items: center; }
+.marco[tabindex] { cursor: zoom-in; }
 .marco img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .estado { position: absolute; inset: auto 8px 8px auto; font-size: 11.5px; padding: 2px 8px; border-radius: 99px;
           background: rgba(0,0,0,.55); color: #fff; }
@@ -74,7 +77,8 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
               white-space: pre-wrap; max-height: 260px; overflow: auto; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--text); }
 #visor { position: fixed; inset: 0; background: rgba(10,10,10,.92); display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 #visor.on { display: grid; }
-#visor img { max-width: 96vw; max-height: 90vh; }
+#visor:focus { outline: none; }
+#visor img { width: 96vw; height: 88vh; object-fit: contain; }
 #visor div { position: fixed; bottom: 14px; left: 0; right: 0; text-align: center; color: #bbb; font-size: 12.5px; }
 #aviso { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
          padding: 8px 14px; border-radius: 9px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
@@ -91,38 +95,38 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
     <button id="expulsar" disabled>Expulsar</button>
     <span class="sp"></span>
     <div class="opc">
-      <label>Balance
-        <span class="seg" data-opc="balance">
+      <div><span id="opc-balance">Balance</span>
+        <span class="seg" data-opc="balance" role="group" aria-labelledby="opc-balance">
           <button data-v="auto" aria-pressed="true" title="Por foto, desde el propio RAW">Auto</button>
           <button data-v="camara" aria-pressed="false" title="El que usó la cámara (preset o flash)">Cámara</button>
         </span>
-      </label>
-      <label>Giro
-        <span class="seg" data-opc="rotar">
+      </div>
+      <div><span id="opc-rotar">Giro</span>
+        <span class="seg" data-opc="rotar" role="group" aria-labelledby="opc-rotar">
           <button data-v="auto" aria-pressed="true" title="Cada foto según su contenido (caras y escena); las dudosas quedan señaladas">Auto</button>
           <button data-v="no" aria-pressed="false" title="Apaisada, como el sensor">Apaisada</button>
           <button data-v="camara" aria-pressed="false" title="Igual que el JPG de la cámara">Como el JPG</button>
         </span>
-      </label>
+      </div>
     </div>
   </div>
 </header>
 <main>
-  <div id="zona" tabindex="0" role="button">
+  <div id="zona" tabindex="0" role="button" aria-label="Elegir los RAW para convertir">
     <strong>Suelta aquí los RAW</strong>
     <span>con sus JPG al lado (mejor balance) o una carpeta entera · o haz clic para elegir</span>
   </div>
   <input type="file" id="elegir" multiple accept=".raw,.RAW,.jpg,.JPG" hidden>
   <div id="resumen">
-    <span id="cuenta"></span><span class="sp"></span>
+    <span id="cuenta" role="status"></span><span class="sp"></span>
     <button id="carpeta">Abrir carpeta</button>
     <button id="darktable">Abrir en darktable</button>
   </div>
   <div id="rejilla"></div>
   <details id="registro" hidden><summary>Registro de la importación</summary><pre></pre></details>
 </main>
-<div id="visor"><img alt=""><div></div></div>
-<div id="aviso"></div>
+<div id="visor" role="dialog" aria-modal="true" aria-label="Foto ampliada" tabindex="-1"><img alt=""><div role="status"></div></div>
+<div id="aviso" role="status"></div>
 <script>
 const TOKEN = '__TOKEN__';
 const RE = /^(\d{3})([Ob_])(\d{4})\.(RAW|JPG)$/i;
@@ -177,16 +181,18 @@ function tarjeta(clave, titulo) {
     f.vista = null;
     f.el.querySelector('.marco').innerHTML = '<div class="cargando"></div><span class="estado">en cola</span>';
     f.el.querySelectorAll('.ic').forEach(b => b.disabled = true);
+    ampliable(f, false);
     return f;
   }
   const el = document.createElement('div');
   el.className = 'foto';
   el.innerHTML = `<div class="marco"><div class="cargando"></div><span class="estado">en cola</span></div>
     <div class="pie"><div class="t"><div class="n"></div><div class="m"></div></div>
-    <button class="ic" data-a="izq" title="Girar a la izquierda" disabled>${ICON.izq}</button>
-    <button class="ic" data-a="der" title="Girar a la derecha" disabled>${ICON.der}</button>
-    <button class="ic" data-a="abrir" title="Abrir en Vista Previa" disabled>${ICON.abrir}</button></div>`;
+    <button class="ic" data-a="izq" title="Girar a la izquierda" aria-label="Girar a la izquierda" disabled>${ICON.izq}</button>
+    <button class="ic" data-a="der" title="Girar a la derecha" aria-label="Girar a la derecha" disabled>${ICON.der}</button>
+    <button class="ic" data-a="abrir" title="Abrir en Vista Previa" aria-label="Abrir en Vista Previa" disabled>${ICON.abrir}</button></div>`;
   el.querySelector('.n').textContent = titulo;
+  el.dataset.clave = clave;
   $('#rejilla').prepend(el);
   f = { el, datos: null, vista: null, trabajo: Promise.resolve() };
   fichas.set(clave, f);
@@ -199,27 +205,47 @@ function tarjeta(clave, titulo) {
     giros.forEach(x => x.disabled = false);
     if (r.ok) mostrar(clave, r); else aviso(r.error);
   });
-  el.querySelector('.marco').addEventListener('click', () => f.datos && ampliar(f.datos));
+  const marco = el.querySelector('.marco');
+  marco.addEventListener('click', () => marco.tabIndex === 0 && ampliar(f.datos));
+  marco.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); marco.click(); } });
   contar();
   return f;
+}
+function ampliable(f, si) {
+  const m = f.el.querySelector('.marco');
+  if (si) { m.tabIndex = 0; m.setAttribute('role', 'button'); m.setAttribute('aria-label', 'Ampliar ' + f.datos.nombre); }
+  else for (const a of ['tabindex', 'role', 'aria-label']) m.removeAttribute(a);
 }
 function estado(clave, txt) { const e = fichas.get(clave).el.querySelector('.estado'); if (e) e.textContent = txt; }
 function vistaURL(d, que = 'dng', tam = 900) { return `/api/vista?t=${TOKEN}&que=${que}&tam=${tam}&dng=${encodeURIComponent(d.dng)}&v=${d.v}-${d.giro}`; }
 
-function mostrar(clave, d) {
-  const f = fichas.get(clave); f.datos = Object.assign(f.datos || {}, d);
-  const m = f.el.querySelector('.marco');
-  const img = new Image(); img.alt = d.nombre; img.src = vistaURL(f.datos);
+// Cada vista previa revela un DNG entero: se pide la de la tarjeta que está a la vista (o casi), no la de todas.
+const porVer = new IntersectionObserver(es => {
+  es.sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);     // primero las de arriba
+  for (const e of es) if (e.isIntersecting) { porVer.unobserve(e.target); pedirVista(fichas.get(e.target.dataset.clave)); }
+}, { rootMargin: '300px' });
+
+function pedirVista(f) {
+  const m = f.el.querySelector('.marco'), d = f.datos;
+  const img = new Image(); img.alt = ''; img.src = vistaURL(d);
   f.vista = img;                    // sólo pinta la última pedida: al girar dos veces la primera puede llegar después
-  img.onerror = () => { if (f.vista !== img) return; m.innerHTML = '<span class="etq">sin vista previa</span>'; };
+  const etq = (clase, texto) => { const e = document.createElement('span'); e.className = clase; e.textContent = texto; return e; };
+  img.onerror = () => { if (f.vista === img) m.replaceChildren(etq('etq', 'sin vista previa')); };
   img.onload = () => {
     if (f.vista !== img) return;
-    m.replaceChildren(img); const e = document.createElement('span'); e.className = 'etq'; e.textContent = 'DNG'; m.append(e);
-    if (f.datos.duda) {             // la orientación no quedó clara: se avisa, con los botones de girar al lado
-      const q = document.createElement('span'); q.className = 'etq duda'; q.textContent = '¿orientación?';
-      q.title = 'No quedó clara (' + (f.datos.motivo || 'sin señales') + '). Si está mal, gírala; si está bien, no hace falta nada.'; m.append(q);
+    m.replaceChildren(img, etq('etq', 'DNG'));
+    if (d.duda) {                   // la orientación no quedó clara: se avisa, con los botones de girar al lado
+      const q = etq('etq duda', '¿orientación?');
+      q.title = 'No quedó clara (' + (d.motivo || 'sin señales') + '). Si está mal, gírala; si está bien, no hace falta nada.'; m.append(q);
     }
   };
+}
+
+function mostrar(clave, d) {
+  const f = fichas.get(clave); f.datos = Object.assign(f.datos || {}, d);
+  estado(clave, 'preparando la vista');
+  porVer.unobserve(f.el); porVer.observe(f.el);
+  ampliable(f, true);
   f.el.querySelector('.n').textContent = d.nombre;
   const dd = f.datos;
   f.el.querySelector('.t > div:last-child').className = 'm';
@@ -230,25 +256,37 @@ function mostrar(clave, d) {
 }
 function fallo(clave, msg) {
   const f = fichas.get(clave);
-  f.vista = null;
+  f.vista = null; porVer.unobserve(f.el); ampliable(f, false);
   f.el.querySelector('.marco').innerHTML = '<span class="etq">error</span>';
   const m = f.el.querySelector('.m'); m.className = 'err'; m.textContent = msg;
 }
 
 const visor = $('#visor');
-let visorDatos = null, visorQue = 'dng';
-function ampliar(d) { visorDatos = d; visorQue = 'dng'; pintarVisor(); visor.classList.add('on'); }
-function pintarVisor() {
-  visor.querySelector('img').src = vistaURL(visorDatos, visorQue, 2400);
-  visor.querySelector('div').textContent = `${visorDatos.nombre} · ${visorQue === 'dng' ? 'DNG (render de macOS)' : 'JPG de la cámara'}` +
-    (visorDatos.jpg ? ' · espacio: cambiar DNG / JPG' : '') + ' · Esc: cerrar';
+let visorDatos = null, visorQue = 'dng', visorGrande = null, focoPrevio = null;
+function ampliar(d) {
+  visorDatos = d; visorQue = 'dng'; focoPrevio = document.activeElement;
+  visor.classList.add('on'); visor.focus(); pintarVisor();
 }
-visor.addEventListener('click', () => visor.classList.remove('on'));
-document.addEventListener('keydown', e => {
-  if (!visor.classList.contains('on')) return;
-  if (e.key === 'Escape') visor.classList.remove('on');
-  if (e.key === ' ' && visorDatos.jpg) { e.preventDefault(); visorQue = visorQue === 'dng' ? 'jpg' : 'dng'; pintarVisor(); }
-});
+function cerrarVisor() { visor.classList.remove('on'); visorGrande = null; if (focoPrevio) focoPrevio.focus(); }
+function pintarVisor() {
+  const img = visor.querySelector('img'), pie = visor.querySelector('div'), d = visorDatos, que = visorQue;
+  const texto = `${d.nombre} · ${que === 'dng' ? 'DNG (render de macOS)' : 'JPG de la cámara'}` +
+    (d.jpg ? ' · espacio: cambiar DNG / JPG' : '') + ' · Esc: cerrar';
+  img.src = vistaURL(d, que);       // la miniatura, que suele estar hecha; la grande tarda uno o dos segundos
+  pie.textContent = texto + ' · cargando…';
+  const grande = visorGrande = new Image();
+  grande.fetchPriority = 'high';
+  grande.onload = () => { if (visorGrande === grande) { img.src = grande.src; pie.textContent = texto; } };
+  grande.onerror = () => { if (visorGrande === grande) pie.textContent = texto + ' · no se pudo cargar la vista grande'; };
+  grande.src = vistaURL(d, que, 2400);
+}
+visor.addEventListener('click', cerrarVisor);
+document.addEventListener('keydown', e => {   // en captura: con el visor abierto las teclas no llegan a lo que hay debajo
+  if (!visor.classList.contains('on') || !['Escape', ' ', 'Tab', 'Enter'].includes(e.key)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.key === 'Escape') cerrarVisor();
+  if (e.key === ' ' && visorDatos.jpg) { visorQue = visorQue === 'dng' ? 'jpg' : 'dng'; pintarVisor(); }
+}, true);
 
 // ---- archivos soltados: agrupar por disparo, subir JPG y RAW, convertir (3 a la vez)
 async function leerEntrada(ent, out) {
@@ -306,12 +344,15 @@ function recibir(archivos) {
 }
 const zona = $('#zona');
 zona.addEventListener('click', () => $('#elegir').click());
-zona.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') $('#elegir').click(); });
+zona.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#elegir').click(); } });
 $('#elegir').addEventListener('change', e => { recibir([...e.target.files]); e.target.value = ''; });
-document.addEventListener('dragover', e => { e.preventDefault(); zona.classList.add('sobre'); });
+const traeArchivos = e => [...e.dataTransfer.types].includes('Files');   // no un texto o un enlace de la página
+document.addEventListener('dragover', e => { if (traeArchivos(e)) { e.preventDefault(); zona.classList.add('sobre'); } });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) zona.classList.remove('sobre'); });
 document.addEventListener('drop', async e => {
-  e.preventDefault(); zona.classList.remove('sobre');
+  zona.classList.remove('sobre');
+  if (!traeArchivos(e)) return;
+  e.preventDefault();
   const ents = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   const out = [];
   if (ents.length) for (const en of ents) await leerEntrada(en, out); else out.push(...e.dataTransfer.files);
