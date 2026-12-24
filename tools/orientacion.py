@@ -535,9 +535,19 @@ def plan_carpeta(carpeta, todas=False, progreso=None):
 
 
 def aplicar_plan(carpeta, plan):
-    """Escribe las etiquetas de un plan (dos bytes por archivo) y anota el registro. Devuelve cuántas fotos cambió."""
-    cambiadas, notas = 0, {}
+    """Escribe las etiquetas de un plan (dos bytes por archivo) y anota el registro. Devuelve cuántas fotos cambió.
+    Mirar una carpeta lleva minutos: la foto que alguien giró o quitó mientras tanto no se toca."""
+    cambiadas, notas, reg = 0, {}, leer_registro(carpeta)
     for e in plan:
+        if e['accion'] not in ('girar', 'igual'):
+            continue
+        try:
+            sigue = leer_etiqueta(os.path.join(carpeta, e['archivos'][0])) == e['de']
+        except (OSError, struct.error):
+            sigue = False
+        if not sigue or reg.get(e['nombre'], {}).get('manual'):
+            print(f"  {e['nombre']}: cambió mientras se decidía, no se tocó", file=sys.stderr)
+            continue
         if 'decision' in e:
             notas[e['nombre']] = e['decision']
         if e['accion'] != 'girar':
