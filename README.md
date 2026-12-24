@@ -62,6 +62,7 @@ cambios sólo en RAM, y flasheo sólo con respaldo y vía de recuperación verif
 | `tools/patch2srt.py` | parche de código → script que lo aplica sólo en RAM, con guardia |
 | `tools/km531fw.py` | inspecciona y parchea `KM531.FW` con las reglas del validador de la cámara |
 | `tools/leer_ram.py` | lee la RAM de la cámara por USB (CD virtual, sin SD) |
+| `tools/compatibilidad.py` | antes de usar un kit en otra M531: compara la RAM de la cámara (CD virtual, sólo lectura) con lo que esperan sus scripts; prueba: `tools/e2e_compatibilidad.py` |
 | `tools/verificar_volcados.py` | comprueba los volcados de la NAND Tool (tamaños, hashes, RHIR, boot, tabla) |
 | `tools/ajustar_ccm.py` | ajusta y valida la matriz de color con pares RAW/JPG |
 | `tools/calibrar_carta.py` | calibración de color con la carta de 24 parches: una matriz por luz (`m531raw.py --matriz carta`), con validación |

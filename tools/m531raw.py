@@ -23,6 +23,8 @@ detecta de los datos:
     sólo con estadística: se elige el más oscuro como R (típico con luz de día) y se puede
     forzar con --cfa. Ver tools/RAW_FALLAS.md.
 """
+from __future__ import annotations  # anotaciones `X | None` en Python 3.9 (el de macOS)
+
 import argparse
 import contextlib
 import json
