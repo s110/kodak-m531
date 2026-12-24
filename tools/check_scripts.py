@@ -30,7 +30,10 @@ Regla general: todo lo que no esté explícitamente permitido es un error. En co
   * una línea no termina en CRLF (todos los scripts que corrieron en la cámara lo usan);
   * un LET crea una variable con nombre de función o palabra clave;
   * hay números con ceros a la izquierda, comillas desparejas o barras invertidas en cadenas;
-  * GOTO/GOSUB/THEN saltan a algo que no es una línea existente;
+  * GOTO/GOSUB/THEN saltan a algo que no es una línea existente, o hacia atrás (el bucle repite para siempre o
+    vuelve a asignar una variable);
+  * se lee una variable que en algún camino todavía no tiene valor: para el evaluador es un símbolo desconocido
+    y detiene la CPU;
   * no hay número de línea, se repiten o desordenan, o la última línea no es END;
   * BatchScripts.txt falta, está vacío, nombra algo que no es un nombre simple, nombra un script
     inexistente o uno que otras pantallas del firmware ejecutan solas.
@@ -159,6 +162,34 @@ def _validar_llamada(kw, var, f, args, variables, err):
             err(f'{f}: {a} fuera de rango [{e[1]}, {e[2]}]')
 
 
+def revisar_flujo(ruta, numeradas, variables):
+    """Recorre el programa con las variables que tienen valor seguro al llegar a cada línea. Con saltos sólo
+    hacia adelante basta una pasada en orden."""
+    errores, llegan = [], {}                             # número de línea → variables con valor por todos los caminos
+    lineas = [(int(m.group(1)), m.group(2).strip()) for m in (re.match(r'(\d+) (.*)$', l) for l in numeradas) if m]
+    for i, (num, cuerpo) in enumerate(lineas):
+        con_valor = llegan.get(num, set() if i == 0 else None)
+        if con_valor is None or cuerpo == 'END':         # inalcanzable, o el final
+            continue
+        sig = lineas[i + 1][0] if i + 1 < len(lineas) else None
+        if not re.match(r'REM( |$)', cuerpo):
+            asigna = re.match(r'(?:SYSTEM|FOREIGN|DEBUGGING) ([A-Za-z]\w*) = (.*)$', cuerpo)
+            lee = re.sub(r'"[^"]*"', '', asigna.group(2) if asigna else cuerpo)
+            for v in sorted((set(re.findall(r'[A-Za-z_]\w*', lee)) & variables) - con_valor):
+                errores.append(f'{ruta}: línea {num}: la variable {v} puede llegar sin valor (detiene la CPU)')
+            if asigna:
+                con_valor = con_valor | {asigna.group(1)}
+            salto = re.search(r'\bTHEN (\d+)$', cuerpo)
+            if salto and int(salto.group(1)) <= num:
+                errores.append(f'{ruta}: línea {num}: salto hacia atrás, a la {salto.group(1)}')
+            elif salto:
+                d = int(salto.group(1))
+                llegan[d] = llegan[d] & con_valor if d in llegan else con_valor
+        if sig is not None:
+            llegan[sig] = llegan[sig] & con_valor if sig in llegan else con_valor
+    return errores
+
+
 def revisar_srt(ruta):
     errores = []
     crudo = open(ruta, 'rb').read()
@@ -264,6 +295,7 @@ def revisar_srt(ruta):
     for n, destino in saltos:
         if destino not in numeros:
             errores.append(f'{ruta}:{n}: salto a la línea {destino}, que no existe')
+    errores += revisar_flujo(ruta, numeradas, variables)
     if not numeradas or not re.fullmatch(r'\d+ END\s*', numeradas[-1]):
         errores.append(f'{ruta}: la última línea numerada debe ser END')
     return errores
