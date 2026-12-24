@@ -61,7 +61,12 @@ cuántas quedaron con la orientación en duda. Sin fotos nuevas no hace nada.
 - No queda nada en memoria: launchd lo despierta cuando sdvault termina. Primero corre un portero en Rust
   (`~/.local/bin/m531-portero`, 328 KB, ~2 MB de memoria, unos milisegundos) que sólo arranca Python si hay
   fotos nuevas que convertir.
-- No pisa un DNG que ya exista con ese nombre en la carpeta del día (p. ej. hecho con `./importar`).
+- No pisa un DNG que ya exista con ese nombre en la carpeta del día (p. ej. hecho con `./importar`). Si ese
+  nombre es de otra foto (otra tarjeta con el mismo número), la nueva va a `<fecha>_2`.
+- Un RAW ilegible no se reintenta. Uno que falló por otra causa (disco lleno, permisos) sí, en el respaldo
+  siguiente; el registro lo dice.
+- Si `vistos.json` se daña no convierte nada y avisa. `.venv/bin/python tools/auto_vault.py --base` lo rehace dando
+  por vistos los RAW que ya están en el vault.
 - Registro: `~/Library/Logs/m531_dng.log`. Estado (qué RAW ya vio): `~/.local/state/m531_dng/vistos.json`.
 - Lo que ya estaba en el vault al instalarlo no se convierte; para eso, arrastra la carpeta al conversor.
 - Quitar: `.venv/bin/python tools/instalar_auto.py --quitar`; volver a poner: sin `--quitar`.
@@ -74,7 +79,8 @@ navegador:
 - **Importar de la SD**: hace lo mismo que `./importar` (copia verificada + DNG) y muestra cada foto nueva.
   **Expulsar** saca la SD cuando termina.
 - **Arrastrar RAW** (con sus JPG al lado, o una carpeta entera, p. ej. desde el photovault): convierte cada
-  `101O####.RAW` a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha de hoy>/`. Si vuelves a soltar una foto, se reconvierte.
+  `101O####.RAW` a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha de hoy>/`. Si vuelves a soltar una foto, se reconvierte;
+  otra foto con el mismo número (de otra tarjeta) va a `<fecha>_2`.
 - **Balance**: *Auto* (por foto, desde el RAW) o *Cámara* (preset o flash). **Giro**: *Auto* (cada foto según su
   contenido; por omisión), *Apaisada* o *Como el JPG*. Se recuerdan entre sesiones.
 - Una foto con la etiqueta naranja **¿orientación?** es una que no quedó clara (también las que convirtió el
@@ -139,6 +145,7 @@ cd /Volumes/Datos/proyectos/kodak-m531
 Hace todo: copia los RAW, JPG y `.LOG` nuevos a `dump/<fecha>/`, verifica cada copia con SHA-256,
 convierte cada RAW a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha>/` con su JPG al lado y enseña un resumen.
 Lo que ya estaba importado se salta. La SD sólo se lee. Después, expulsa la SD desde Finder.
+Si se corta a la mitad, vuelve a correrlo, aunque sea otro día: retoma los DNG que faltaban en su carpeta.
 
 Opciones útiles:
 
