@@ -10,6 +10,7 @@ agente de launchd (me.sebastian.m531-dng, ver tools/instalar_auto.sh) vigila ese
      conversor), 3 a la vez, cada foto orientada por su contenido (tools/orientacion.py; las dudosas
      quedan en el registro, en orientacion.json de la carpeta y en el aviso). Si ese DNG ya existe (p. ej. lo hizo ./importar), no lo pisa;
      si ese nombre es de otra foto (otra tarjeta con el mismo número), va a <fecha de hoy>_2, como en ./importar.
+     Un RAW que sdvault guardó con otro nombre porque el suyo ya estaba (101O####__<8 hex>.RAW) también se convierte.
   3. Avisa con una notificación de macOS y deja registro en ~/Library/Logs/m531_dng.log.
 
 El vault sólo se lee. "Visto" = ruta en el vault + tamaño + fecha, guardado en el estado; --base marca
@@ -32,11 +33,11 @@ import time
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
-from conversor_ui import convertir_uno, lugar_para  # noqa: E402
-from importar_sd import grupo_de_procesos, limpiar_parciales  # noqa: E402
+from conversor_ui import convertir_repetido, convertir_uno  # noqa: E402
+from importar_sd import grupo_de_procesos, limpiar_parciales, lugar_para  # noqa: E402
 import orientacion  # noqa: E402
 
-RE_RAW = re.compile(r'(\d{3})O(\d{4})\.RAW', re.I)
+RE_RAW = re.compile(r'(\d{3})O(\d{4})(__[0-9a-f]{8})?\.RAW', re.I)     # igual que en el portero (tools/portero)
 RE_CARPETA = re.compile(r'\d{3}KM531', re.I)
 
 
@@ -158,12 +159,12 @@ def tanda(a, nuevos, vistos, fallidos):
     t0 = time.time()
     with grupo_de_procesos(3) as ex:
         for k, p in nuevos:
-            pre, num = RE_RAW.fullmatch(os.path.basename(p)).groups()
+            pre, num, sufijo = RE_RAW.fullmatch(os.path.basename(p)).groups()
             if (pre, num) in repartidas:
                 continue
             repartidas.add((pre, num))
             d = os.path.dirname(p)
-            campos = [p] + [os.path.join(d, n) for n in os.listdir(d) if n.upper() == f'{pre}B{num}.RAW']
+            campos = [p] + [os.path.join(d, n) for n in os.listdir(d) if n.upper() == f'{pre}B{num}.RAW' and not sufijo]
             jpg = next((os.path.join(d, n) for n in os.listdir(d) if n.upper() == f'{pre}_{num}.JPG'), None)
             dng, hecho = lugar_para(a.destino, hoy, f'{pre}_{num}', campos)
             if hecho:
@@ -171,13 +172,20 @@ def tanda(a, nuevos, vistos, fallidos):
                 vistos.add(k)
                 continue
             os.makedirs(os.path.dirname(dng), exist_ok=True)
-            trabajos[ex.submit(convertir_uno, campos, dng, jpg, dng[:-4] + '.JPG', a.balance, 'auto')] = (k, p, dng)
+            if sufijo:
+                jpgs = [os.path.join(d, n) for n in sorted(os.listdir(d)) if re.fullmatch(rf'{pre}_{num}__[0-9a-f]{{8}}\.JPG', n, re.I)]
+                fut = ex.submit(convertir_repetido, p, jpgs, dng, a.balance, 'auto', pisar=False)
+            else:
+                fut = ex.submit(convertir_uno, campos, dng, jpg, dng[:-4] + '.JPG', a.balance, 'auto', pisar=False)
+            trabajos[fut] = (k, p, dng)
         for fut in cf.as_completed(trabajos):
             k, p, dng = trabajos[fut]
             try:
                 r = fut.result()
             except Exception as e:                       # murió un proceso: arrastra a los que faltaban
                 r = dict(ok=False, pasajero=True, error=f'{e.__class__.__name__}: {e}')
+            if r.get('ya'):                              # ./importar o la ventana pusieron ahí un DNG mientras tanto:
+                continue                                 # la tanda siguiente mira si es de esta foto
             if r['ok']:
                 hechos.append(os.path.basename(dng))
                 carpetas.add(os.path.basename(os.path.dirname(dng)))

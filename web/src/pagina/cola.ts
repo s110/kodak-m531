@@ -3,12 +3,13 @@
 //
 // Trabajo:  encolado → corriendo → resuelto            (resuelto = ok | error | cancelada)
 //           encolado → resuelto (cancelada: no llega a enviarse al Worker)
-// Obrero:   libre ⇄ ocupado (con un trabajo); cualquiera → muerto (se quita y, si hace falta, se repone)
+// Obrero:   libre ⇄ ocupado (con un trabajo); cualquiera → muerto (se quita y, si hace falta, se repone).
+//           Aparte, `cargado`: su código llegó. Uno que muere sin haber cargado es la red, no la memoria.
 //
 // Invariantes: un trabajo se resuelve exactamente una vez; un obrero ocupado tiene exactamente un
 // trabajo y un obrero muerto no está en el grupo; una respuesta sólo vale para el trabajo que ese
 // obrero tiene en curso y con su mismo id (lo demás se descarta).
-import type { Datos, Peticion, Que, Respuesta, Tarea } from '../modelo/protocolo.js';
+import type { Datos, Listo, Peticion, Que, Respuesta, Tarea } from '../modelo/protocolo.js';
 
 export type Resultado<K extends Que> =
   | { readonly tipo: 'ok'; readonly datos: Datos[K] }
@@ -35,6 +36,7 @@ interface Trabajo {
 interface Obrero {
   readonly w: Worker;
   trabajo: Trabajo | null;
+  cargado: boolean;
 }
 
 export class Cola {
@@ -47,6 +49,11 @@ export class Cola {
   constructor(crear: () => Worker, maximo: number) {
     this.crear = crear;
     this.maximo = maximo;
+  }
+
+  /** Trae ya todos los Workers, mientras hay red: la página promete seguir funcionando sin ella. */
+  preparar(): void {
+    while (this.obreros.size < this.maximo) this.contratar();
   }
 
   pedir<K extends Que>(tarea: Extract<Tarea, { que: K }>, opciones: { prioridad?: Prioridad; alEmpezar?: () => void } = {}): Pedido<K> {
@@ -94,9 +101,10 @@ export class Cola {
   }
 
   private contratar(): Obrero {
-    const o: Obrero = { w: this.crear(), trabajo: null };
-    o.w.onmessage = (e: MessageEvent<Respuesta>) => {
+    const o: Obrero = { w: this.crear(), trabajo: null, cargado: false };
+    o.w.onmessage = (e: MessageEvent<Respuesta | Listo>) => {
       const t = o.trabajo, r = e.data;
+      if ('listo' in r) { o.cargado = true; return; }
       if (!t || r.id !== t.id) return;                  // respuesta de otro tiempo: no es de este trabajo
       o.trabajo = null;
       // `datos` es el de la tarea con ese id (protocolo.ts).
@@ -111,7 +119,11 @@ export class Cola {
       this.atender();
     };
     // El Worker murió (sin memoria, por ejemplo): falla su trabajo, se quita del grupo y se repone.
-    o.w.onerror = e => { e.preventDefault(); murio(e.message || 'el conversor se detuvo (puede faltar memoria)'); };
+    o.w.onerror = e => {
+      e.preventDefault();
+      murio(e.message || (o.cargado ? 'el conversor se detuvo (puede faltar memoria)'
+        : 'no se pudo cargar el conversor: revisa la conexión y recarga la página'));
+    };
     o.w.onmessageerror = () => murio('el conversor devolvió un resultado ilegible');
     this.obreros.add(o);
     return o;

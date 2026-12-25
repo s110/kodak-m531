@@ -9,7 +9,7 @@ Cómo puede fallar la importación (escrito antes del código):
   5. Un archivo ya importado en otra sesión (otra carpeta, incluso una dump/rawNN vieja) se duplica.
   6. Un archivo nuevo con el nombre de uno ya importado (otro contenido) se salta o pisa al anterior.
   7. Un RAW sin JPG (modo 3) o con el JPG de 0 bytes (cuelgue) no se convierte.
-  8. Un RAW ilegible (truncado) o un archivo que la SD no deja leer detiene a los demás, o pasa sin aviso.
+  8. Un RAW cortado al 75 % (sale un DNG recortado que parece bueno) o un archivo que la SD no deja leer detiene a los demás, o pasa sin aviso.
   9. Basura de macOS en la tarjeta (._archivo, .DS_Store) o scripts .srt se toman por fotos o logs.
  10. El DNG no lleva los datos del RAW, o DNG y JPG quedan con orientaciones distintas.
  11. Repetir la importación recopia o reconvierte.
@@ -17,6 +17,12 @@ Cómo puede fallar la importación (escrito antes del código):
  13. Se corta a la mitad (SIGKILL) y al día siguiente ya no quedan pendientes: lo copiado y sin convertir se da por
      importado y nunca recibe su DNG; o se copia o se convierte dos veces; o quedan temporales.
  14. Dos importaciones a la vez (la ventana y la terminal) escriben los mismos archivos.
+ 15. En la carpeta del día ya hay un DNG con ese número, pero de otra foto (lo puso el agente o la ventana desde otra
+     tarjeta): la nueva se da por hecha, no se convierte nunca y su JPG queda junto al DNG ajeno.
+ 16. La tarjeta no se llama NO NAME, o sus fotos están en 100KM531 y 101KM531: no la encuentra o deja una carpeta; con
+     dos tarjetas puestas importa la que no es.
+ 17. Se corta entre los RAW y los JPG y al día siguiente los JPG van a otra carpeta que sus DNG (y el modo 0, que saca
+     el balance del JPG, sale con otro color).
 
 La SD de mentira se deja sin permiso de escritura durante la prueba y se compara entera (nombres, tamaños,
 fechas y SHA-256) antes y después. Las verdades son independientes del importador: SHA-256 de los
@@ -43,6 +49,8 @@ from PIL import Image, ImageOps
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = os.path.dirname(AQUI)
+sys.path.insert(0, AQUI)
+import m531raw  # noqa: E402
 DUMP = os.path.join(RAIZ, 'dump')
 SALIDA = os.path.join(RAIZ, 'work', 'e2e_importar')
 FECHA = '2031-02-03'
@@ -123,7 +131,7 @@ def parecido(a, b):
 
 
 def main():
-    faltan = [f for f in FOTOS + LOGS + SEGUNDA + ['raw19/101O2017.RAW'] if not os.path.exists(os.path.join(DUMP, f))]
+    faltan = [f for f in FOTOS + LOGS + SEGUNDA + ['raw19/101O2017.RAW', 'raw10/101O1988.RAW'] if not os.path.exists(os.path.join(DUMP, f))]
     if faltan:
         print('OMITIDO: faltan fotos de dump/:', faltan[:3])
         return 0
@@ -141,7 +149,7 @@ def main():
     open(os.path.join(batch, 'M4L.srt'), 'w').write('no es un log\n')
     open(os.path.join(dcim, '._101O2020.RAW'), 'wb').write(b'\0' * 4096)          # basura de macOS
     open(os.path.join(dcim, '.DS_Store'), 'wb').write(b'\0' * 100)
-    open(os.path.join(dcim, '101O9999.RAW'), 'wb').write(open(os.path.join(DUMP, 'raw20/101O2020.RAW'), 'rb').read(1_000_001))  # truncado
+    open(os.path.join(dcim, '101O9999.RAW'), 'wb').write(open(os.path.join(DUMP, 'raw20/101O2020.RAW'), 'rb').read(21_150_720 * 3 // 4))  # cortado
     shutil.copy2(os.path.join(DUMP, 'raw20/101_2021.JPG'), os.path.join(dcim, '101_8888.JPG'))
     os.chmod(os.path.join(dcim, '101_8888.JPG'), 0)                                # la SD no lo deja leer
     # importación vieja, hecha a mano: carpeta con SHA256SUMS como las dump/rawNN
@@ -174,8 +182,8 @@ def main():
     c, out = importar(sd, copias, fotos, '--verticales', '2020')
     rep['salida_primera_pasada'] = out
     dia, pics = os.path.join(copias, FECHA), os.path.join(fotos, FECHA)
-    exigir('primera pasada: código 1 por el RAW truncado y el archivo ilegible, y los nombra',
-           c == 1 and '101O9999.RAW' in out and '101_8888.JPG' in out, out[-600:])
+    exigir('primera pasada: código 1 por el RAW cortado y el archivo ilegible, y los nombra',
+           c == 1 and 'RAW cortado' in out and '101O9999.RAW' in out and '101_8888.JPG' in out, out[-600:])
     esperados = [os.path.basename(f) for f in FOTOS if '1981' not in f] + [os.path.basename(f) for f in LOGS] + ['101O9999.RAW']
     presentes = sorted(f for f in os.listdir(dia) if f != 'SHA256SUMS') if os.path.isdir(dia) else []
     exigir('copias: están las nuevas y sólo ésas (ni la ya importada, ni basura de macOS, ni .srt, ni la ilegible)',
@@ -319,12 +327,82 @@ def main():
     chk = subprocess.run(['shasum', '-a', '256', '-c', 'SHA256SUMS'], cwd=dia3, capture_output=True, text=True)
     exigir('tras el corte: SHA256SUMS completo', chk.returncode == 0 and chk.stdout.count(': OK') == 4, chk.stdout + chk.stderr)
 
+    # ---- la tarjeta se busca sola; el número ya lo tiene otra foto en la carpeta del día
+    vols, copias4, fotos4 = (os.path.join(SALIDA, x) for x in ('Volumes', 'copias4', 'fotos4'))
+    for n, origen in (('100KM531/100O1988.RAW', 'raw10/101O1988.RAW'), ('100KM531/100_1988.JPG', 'raw10/101_1988.JPG'),
+                      ('101KM531/101O2020.RAW', 'raw19/101O2017.RAW'), ('101KM531/101_2020.JPG', 'raw19/101_2017.JPG')):
+        os.makedirs(os.path.join(vols, 'PROGRADE_SD', 'DCIM', os.path.dirname(n)), exist_ok=True)
+        shutil.copy2(os.path.join(DUMP, origen), os.path.join(vols, 'PROGRADE_SD', 'DCIM', n))
+    os.makedirs(os.path.join(vols, 'Respaldo', 'DCIM', '100CANON'))               # otro disco, que no es de la M531
+    dia4 = os.path.join(fotos4, FECHA)
+    os.makedirs(dia4)
+    m531raw.convertir([os.path.join(DUMP, 'raw20/101O2020.RAW')], os.path.join(dia4, '101_2020.DNG'), rotar='no')
+    shutil.copy2(os.path.join(DUMP, 'raw20/101_2020.JPG'), dia4)
+    ajeno = {n: sha(os.path.join(dia4, n)) for n in os.listdir(dia4)}
+
+    def sola():
+        p = subprocess.run([os.path.join(RAIZ, 'importar'), '--copias', copias4, '--destino', fotos4, '--fecha', FECHA, '--rotar', 'no'],
+                           capture_output=True, text=True, env=dict(os.environ, M531_VOLUMENES=vols))
+        return p.returncode, p.stdout + p.stderr
+    c, out = sola()
+    rep['salida_numero_repetido'] = out
+    hay = sorted(n for n in arbol(fotos4) if not n.endswith('.json'))
+    exigir('tarjeta con otro nombre y dos carpetas: la encuentra e importa las dos', c == 0 and '2 RAW, 2 JPG' in out
+           and {f'{FECHA}/100_1988.DNG', f'{FECHA}/100_1988.JPG'} <= set(hay), out[-600:])
+    otra = os.path.join(fotos4, FECHA + '_2')
+    bits = None
+    if os.path.exists(os.path.join(otra, '101_2020.DNG')):
+        with rawpy.imread(os.path.join(otra, '101_2020.DNG')) as rp:
+            bits = np.packbits(((rp.raw_image.copy().ravel()[:, None] >> np.arange(12)) & 1).astype(np.uint8).ravel(), bitorder='little').tobytes()
+    exigir('número repetido: la foto nueva tiene su DNG (con los bytes de su RAW) y su JPG en _2, y el par que había queda igual',
+           bits == open(os.path.join(DUMP, 'raw19/101O2017.RAW'), 'rb').read() and {n: sha(os.path.join(dia4, n)) for n in ajeno} == ajeno
+           and os.path.getsize(os.path.join(otra, '101_2020.JPG')) == os.path.getsize(os.path.join(DUMP, 'raw19/101_2017.JPG')), hay)
+    antes4 = {k: v for k, v in arbol(fotos4).items() if not k.endswith('resumen.json')}
+    c, out = sola()
+    exigir('número repetido: importar otra vez no convierte ni mueve nada', c == 0 and {k: v for k, v in arbol(fotos4).items()
+                                                                                 if not k.endswith('resumen.json')} == antes4, out[-400:])
+    os.makedirs(os.path.join(vols, 'NO NAME', 'DCIM', '101KM531'))
+    c, out = sola()
+    exigir('dos tarjetas puestas: no adivina, las nombra (código 2)', c == 2 and 'NO NAME' in out and 'PROGRADE_SD' in out, out)
+
+    # ---- corte entre los RAW y los JPG
+    sd5, copias5, fotos5 = (os.path.join(SALIDA, x) for x in ('SD5', 'copias5', 'fotos5'))
+    dcim5, dia5 = os.path.join(sd5, 'DCIM', '101KM531'), os.path.join(copias5, FECHA)
+    os.makedirs(dcim5)
+    for f in ('raw10/101O1988.RAW', 'raw10/101_1988.JPG', 'raw10/101O1989.RAW', 'raw10/101_1989.JPG'):
+        shutil.copy2(os.path.join(DUMP, f), dcim5)
+    orden5 = [os.path.join(RAIZ, 'importar'), '--origen', dcim5, '--copias', copias5, '--destino', fotos5, '--rotar', 'no', '--fecha']
+    for _ in range(10):                                  # entre el último RAW y el primer DNG hay milisegundos: si se pasó, otra vez
+        shutil.rmtree(copias5, ignore_errors=True)
+        shutil.rmtree(fotos5, ignore_errors=True)
+        p = subprocess.Popen(orden5 + [FECHA], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        while p.poll() is None and not os.path.exists(os.path.join(dia5, '101O1989.RAW')):
+            pass
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        murio = p.returncode == -9 and not os.path.exists(fotos5)
+        if murio:
+            break
+    for n in os.listdir(dia5):                           # el instante exacto del corte varía: ningún JPG llegó entero
+        if n.startswith('101_'):
+            os.remove(os.path.join(dia5, n))
+    open(os.path.join(dia5, '101_1988.JPG.parcial'), 'wb').write(b'\xff\xd8' * 1000)
+    p = subprocess.run(orden5 + ['2031-02-04'], capture_output=True, text=True)
+    rep['salida_tras_corte_en_la_copia'] = p.stdout + p.stderr
+    hay = sorted(n for n in arbol(fotos5) if not n.endswith('.json'))
+    exigir('corte en la copia, otro día: cada JPG va con su RAW, a la misma carpeta y con el balance del JPG', murio and p.returncode == 0
+           and hay == [f'{FECHA}/101_{n}.{e}' for n in ('1988', '1989') for e in ('DNG', 'JPG')]
+           and [x['balance'] for x in json.load(open(os.path.join(fotos5, FECHA, 'resumen.json')))] == ['jpg', 'jpg'], (murio, hay, p.stdout[-500:]))
+    exigir('corte en la copia: no queda la copia a medias ni otra carpeta', sorted(arbol(copias5)) == sorted(
+        [f'{FECHA}/{n}' for n in os.listdir(dcim5)] + [f'{FECHA}/SHA256SUMS', 'importados.json']), sorted(arbol(copias5)))
+
     proteger(sd, False)
     rep['arbol_final'] = {k: v[0] for k, v in sorted({**arbol(copias), **{'fotos/' + k: v for k, v in arbol(fotos).items()}}.items())}
     rep['sha256_copias'] = {os.path.join(os.path.basename(d), n): h for d in (dia, dia2) if os.path.isdir(d)
                             for h, n in (l.split() for l in open(os.path.join(d, 'SHA256SUMS')))}
     rep['resultado'] = 'OK' if not fallos else f'{len(fallos)} fallo(s): {fallos}'
-    for d in (sd, copias, fotos, sd3, copias3, fotos3):                      # ~450 MB de copias: el artefacto es el reporte y la hoja
+    for d in (sd, copias, fotos, sd3, copias3, fotos3, vols, copias4, fotos4, sd5, copias5, fotos5):                      # ~450 MB de copias: el artefacto es el reporte y la hoja
         shutil.rmtree(d, ignore_errors=True)
     json.dump(rep, open(os.path.join(SALIDA, 'reporte.json'), 'w'), indent=1, ensure_ascii=False)
     print('reporte:', os.path.join(SALIDA, 'reporte.json'), '→', rep['resultado'])

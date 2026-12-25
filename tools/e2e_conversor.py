@@ -24,10 +24,18 @@ Cómo puede fallar (escrito antes de la prueba):
  17. Un clic en el rótulo «Balance» o «Giro» cambia el ajuste; arrastrar un texto de la página cuenta como archivos.
  18. Al importar muchas fotos se revelan todas a la vez (unos 550 MB cada una), también las que no están a la vista.
  19. Se mata el conversor y sus procesos de conversión se quedan ocupando memoria.
+ 20. Se suelta una carpeta con lo de dos tarjetas (A/101KM531 y B/101KM531) que repiten número: se pierde una foto, o
+     cada DNG queda con el JPG de la otra. Con los archivos sueltos, sin carpeta, tampoco se dice cuál es de cuál.
+ 21. Un RAW al que sdvault le puso sufijo (101O2020__910d7285.RAW) se ignora, o toma el 101_2020.JPG, que es de otra foto.
+ 22. Las fotos dudosas que convirtió el agente no se ven en la ventana; darlas por buenas cambia la foto o no se recuerda.
+ 23. El resumen cuenta conversiones y no fotos.
+ 24. Sin nada que convertir los procesos de conversión siguen ocupando memoria; o, cerrados, la siguiente foto falla.
+ 25. La tarjeta no se llama NO NAME y la ventana dice que no hay SD.
 Artefacto: work/e2e_conversor/reporte.json y hoja.jpg (las vistas previas que sirvió la página).
 uso: .venv/bin/python tools/e2e_conversor.py
 """
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import io
 import json
@@ -232,13 +240,133 @@ def pagina(c, d13, destino, copias, srv):
             chrome.close()
 
 
+def hijos_de(pid):
+    return subprocess.run(['pgrep', '-P', str(pid), '-f', 'spawn_main'], capture_output=True, text=True).stdout.split()
+
+
+def repetidas(c, tmp, destino, srv):
+    """20 a 24. Números repetidos y dudosas, en la página de verdad."""
+    from playwright.sync_api import sync_playwright
+    r19, r20 = os.path.join(DUMP, 'raw19'), os.path.join(DUMP, 'raw20')
+    pares = {'A': (os.path.join(r20, '101O2020.RAW'), os.path.join(r20, '101_2020.JPG')),
+             'B': (os.path.join(r19, '101O2017.RAW'), os.path.join(r19, '101_2017.JPG')),
+             'C': (os.path.join(r20, '101O2021.RAW'), os.path.join(r20, '101_2021.JPG'))}
+    juntas = os.path.join(tmp, 'tarjetas')
+    for t, sufijo_raw, sufijo_jpg in (('A', '', ''), ('B', '', ''), ('C', '__910d7285', '__5608873b')):   # la C, como la deja sdvault junto a la A
+        dcim = os.path.join(juntas, 'A' if t == 'C' else t, 'DCIM', '101KM531')
+        os.makedirs(dcim, exist_ok=True)
+        shutil.copy(pares[t][0], os.path.join(dcim, f'101O2020{sufijo_raw}.RAW'))
+        shutil.copy(pares[t][1], os.path.join(dcim, f'101_2020{sufijo_jpg}.JPG'))
+    shutil.copy(pares['B'][1], os.path.join(juntas, 'A', 'DCIM', '101KM531', '101_2020__00000000.JPG'))      # otro JPG repetido: no es de la C
+
+    def de_quien():
+        """{DNG del número repetido: (de qué tarjeta es su RAW, de qué tarjeta es su JPG)}"""
+        raws = {t: m531raw.analizar([p[0]])[0] for t, p in pares.items()}
+        out = {}
+        for d, _, fs in os.walk(destino):
+            for f in fs:
+                if f == '101_2020.DNG':
+                    img = orientacion.leer_dng(os.path.join(d, f))[0]
+                    jpg = os.path.join(d, '101_2020.JPG')
+                    out[os.path.relpath(d, destino)] = (next((t for t, r in raws.items() if r.shape == img.shape and (r == img).all()), None), next(
+                        (t for t, p in pares.items() if os.path.exists(jpg) and os.path.getsize(p[1]) == os.path.getsize(jpg)), None))
+        return out
+
+    def borrar():
+        for d, _, fs in os.walk(destino):
+            for f in fs:
+                if f.startswith('101_2020.'):
+                    os.remove(os.path.join(d, f))
+    terminado = '[...document.querySelectorAll(".foto")].length >= %d && ![...document.querySelectorAll(".foto")].some(f => f.querySelector(".cargando"))'
+
+    def esperar(n):
+        with contextlib.suppress(Exception):
+            pag.wait_for_function(terminado % n, timeout=40_000)
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(channel='chrome', headless=True)
+        try:
+            pag = chrome.new_page(viewport=dict(width=1280, height=1600))
+            errores = []
+            pag.on('pageerror', lambda e: errores.append(str(e)))
+            pag.goto(c.base + '/')
+            pag.click('[data-opc="rotar"] [data-v="no"]')
+            cdp = pag.context.new_cdp_session(pag)
+            datos = dict(items=[], files=[juntas], dragOperationsMask=1)
+            for tipo in ('dragEnter', 'dragOver', 'drop'):
+                cdp.send('Input.dispatchDragEvent', dict(type=tipo, x=640, y=200, data=datos))
+            esperar(3)
+            hay = de_quien()
+            chequear(pag.locator('.foto').count() == 3 and sorted(hay.values()) == [('A', 'A'), ('B', 'B'), ('C', 'C')],
+                     f'una carpeta con tres fotos del mismo número (dos tarjetas y una repetida en el vault): las tres, cada una con su JPG ({hay})')
+            borrar()
+            pag.reload()
+            pag.set_input_files('#elegir', [os.path.join(juntas, t, 'DCIM', '101KM531', n) for t in 'AB' for n in ('101O2020.RAW', '101_2020.JPG')])
+            esperar(2)
+            hay = de_quien()
+            cuenta = pag.inner_text('#cuenta')
+            chequear(sorted(hay.values()) == [('A', 'A'), ('B', 'B')], f'los mismos archivos sueltos, sin carpeta: las dos fotos, cada una con su JPG ({hay})')
+            # 23. la misma foto otra vez
+            pag.set_input_files('#elegir', list(pares['C']))
+            esperar(3)
+            pag.set_input_files('#elegir', list(pares['C']))
+            pag.wait_for_timeout(300)
+            esperar(3)
+            otra = pag.inner_text('#cuenta')
+            chequear((cuenta, otra) == ('2 DNG listos', '3 DNG listos'), f'el resumen cuenta fotos: reconvertir una no suma ({cuenta!r}, {otra!r})')
+            pag.reload()
+            pag.set_input_files('#elegir', list(pares['C']))
+            esperar(1)
+            chequear(pag.inner_text('#cuenta') == '1 DNG listo', f'y una sola se dice en singular ({pag.inner_text("#cuenta")!r})')
+
+            # 24. sin nada que hacer
+            for _ in range(80):
+                quedan = hijos_de(srv)
+                if not quedan:
+                    break
+                time.sleep(0.25)
+            pag.set_input_files('#elegir', list(pares['A']))
+            esperar(2)
+            chequear(not quedan and pag.inner_text('#cuenta') == '2 DNG listos',
+                     f'sin conversiones se cierran sus procesos ({len(quedan)} quedan) y la siguiente foto se convierte igual')
+
+            # 22. lo que dejó en duda el agente (y nada más: las fotos de los casos anteriores también dejaron dudas)
+            for d in os.listdir(destino):
+                shutil.rmtree(os.path.join(destino, d))
+            ayer = os.path.join(destino, '2026-01-02')
+            os.makedirs(ayer)
+            for n in ('0001', '0002'):
+                m531raw.convertir([pares['A'][0]], os.path.join(ayer, f'101_{n}.DNG'), rotar='izq')
+            orientacion.anotar(ayer, {'101_0001': dict(giro=1, segura=False, motivo='escena poco clara (p = 0.51)'), '101_0002': dict(giro=1, segura=True, motivo='escena'),
+                                      '101_0003': dict(giro=0, segura=False, motivo='escena poco clara (p = 0.40)')})     # la 0003 ya no está
+            antes = {n: huella(ayer)[n] for n in ('101_0001.DNG', '101_0002.DNG')}
+            pag.reload()
+            try:
+                pag.click('#dudosas:not([hidden])', timeout=5000)
+                rotulo = pag.inner_text('#dudosas')
+                pag.wait_for_selector('.foto .etq.duda', timeout=40_000)
+                vistas = pag.locator('.foto .n').all_inner_texts()
+                pag.click('.foto [data-a="bien"]')
+                pag.wait_for_selector('#dudosas', state='hidden', timeout=5000)
+                pag.wait_for_function('document.querySelector(".foto .marco img") && !document.querySelector(".foto .etq.duda")', timeout=40_000)
+                bien = True
+            except Exception as e:
+                rotulo, vistas, bien = str(e)[:200], [], False
+            nota = orientacion.leer_registro(ayer)['101_0001']
+            chequear(rotulo == 'Revisar 1 dudosa' and vistas == ['101_0001.DNG'], f'las dudosas de otro día se enseñan al pedirlas ({rotulo!r}, {vistas})')
+            chequear(bien and nota.get('manual') and nota['giro'] == 1 and {n: huella(ayer)[n] for n in antes} == antes,
+                     f'darla por buena le quita la duda sin tocar la foto, y queda anotada como revisada a mano ({nota})')
+            chequear(not errores, f'la página no lanza errores ({errores[:2]})')
+        finally:
+            chrome.close()
+
+
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
     tmp = tempfile.mkdtemp(prefix='e2e_conv_')
     destino, copias = os.path.join(tmp, 'dng'), os.path.join(tmp, 'copias')
-    sd = os.path.join(tmp, 'SD')
-    dcim = os.path.join(sd, 'DCIM', '101KM531')
+    sd = os.path.join(tmp, 'Volumes', 'PROGRADE_SD')
+    dcim = os.path.join(sd, 'DCIM', '100KM531')
     os.makedirs(dcim)
     os.makedirs(os.path.join(sd, 'Batch'))
     d13 = os.path.join(DUMP, '2026-11-13')
@@ -251,8 +379,8 @@ def main():
     estado = os.path.join(tmp, 'estado.json')
 
     srv = subprocess.Popen([sys.executable, os.path.join(AQUI, 'conversor_ui.py'), '--puerto', '0', '--no-abrir',
-                            '--destino', destino, '--origen', dcim, '--copias', copias, '--estado', estado],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            '--destino', destino, '--copias', copias, '--estado', estado, '--reposo', '5'],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, M531_VOLUMENES=os.path.dirname(sd)))
     informe = {}
     try:
         for _ in range(100):
@@ -381,7 +509,7 @@ def main():
         chequear(st == 200 and r['dng'] == r37['dng'] and etqs == [1, 6], f'la misma foto se reconvierte en su sitio, con su JPG igual ({r.get("dng")}, {etqs})')
 
         # 11. muere un proceso de conversión
-        hijos = subprocess.run(['pgrep', '-P', str(srv.pid), '-f', 'spawn_main'], capture_output=True, text=True).stdout.split()
+        hijos = hijos_de(srv.pid)
         for h in hijos:
             os.kill(int(h), signal.SIGKILL)
         time.sleep(0.5)
@@ -436,9 +564,12 @@ def main():
         hoja.save(os.path.join(OUT, 'hoja.jpg'), quality=85)
 
         pagina(c, d13, destino, copias, srv.pid)
+        repetidas(c, tmp, destino, srv.pid)
+        c.subir('101O2029.RAW', open(os.path.join(d13, '101O2029.RAW'), 'rb').read(), 'fin')
+        c.pedir('/api/convertir', {'nombre': '101O2029.RAW', 'lote': 'fin', 'rotar': 'no'})
 
         # 19. SIGKILL: el sistema se queda sin memoria, o Forzar salida
-        hijos = subprocess.run(['pgrep', '-P', str(srv.pid), '-f', 'spawn_main'], capture_output=True, text=True).stdout.split()
+        hijos = hijos_de(srv.pid)
         srv.kill()
         for _ in range(50):
             vivos = [h for h in hijos if subprocess.run(['ps', '-p', h], capture_output=True).returncode == 0]

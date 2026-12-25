@@ -20,6 +20,10 @@ Cómo puede fallar (escrito antes de la prueba):
      el mismo archivo.
  14. El estado ilegible se toma por vacío y reconvierte el vault entero.
  15. macOS retira el permiso de leer el vault: el portero dice que no hay nada nuevo y el agente queda parado sin aviso.
+ 16. La cámara repite un número en la misma tarjeta: sdvault guarda el segundo como 101O####__<8 hex>.RAW y ni el portero
+     ni el agente lo miran; o lo convierten con el JPG de la otra foto.
+ 17. Mientras el agente convierte, ./importar o la ventana terminan una de sus fotos y se gira a mano: el agente la pisa
+     y se pierde el giro.
 Artefacto: work/e2e_auto_vault/reporte.json (comprobaciones, registro del agente, árbol de salida con SHA-256).
 Correrla con alguien delante: si la repo está en un disco externo, macOS pregunta si el portero de prueba puede leer
 volúmenes extraíbles. Sin respuesta la prueba falla en "launchd despierta el agente", y mientras el diálogo siga
@@ -46,6 +50,9 @@ D13 = os.path.join(RAIZ, 'dump', '2026-11-13')
 OUT = os.path.join(RAIZ, 'work', 'e2e_auto_vault')
 PY = sys.executable
 LABEL = 'me.sebastian.m531-dng-e2e'
+sys.path.insert(0, AQUI)
+import m531raw  # noqa: E402
+import orientacion  # noqa: E402
 CHECKS = []
 
 
@@ -229,6 +236,37 @@ def main():
         chequear(len(f36) == 2 and mismos_pixeles(f36[1], os.path.join(D13, '101O2031.RAW'))
                  and len(f50) == 2 and all(mismos_pixeles(x, os.path.join(D13, o)) for x, o in zip(f50, ('101O2033.RAW', '101O2034.RAW'))),
                  'y cada DNG lleva los píxeles de su RAW')
+
+        # el mismo número otra vez en la misma tarjeta: sdvault le pone sufijo al que llega después
+        for original, n in (('101O2030.RAW', '101O2051__910d7285.RAW'), ('101_2030.JPG', '101_2051__5608873b.JPG'), ('101_2036.JPG', '101_2051__0a1b2c3d.JPG')):
+            como_sdvault(os.path.join(D13, original), os.path.join(m531, n))
+        ve = portero_arranca()
+        c6, s6 = correr()
+        informe['nombre_con_sufijo'] = s6
+        f51 = sorted(os.path.join(d, n) for d, _, fs in os.walk(destino) for n in fs if n == '101_2051.DNG')
+        chequear(ve and c6 == 0 and len(f51) == 2 and mismos_pixeles(f51[1], os.path.join(D13, '101O2030.RAW')) and not portero_arranca(),
+                 f'RAW con el sufijo de sdvault: el portero lo ve y tiene su DNG ({[os.path.relpath(x, destino) for x in f51]})')
+        chequear(len(f51) == 2 and os.path.exists(f51[1][:-4] + '.JPG')
+                 and os.path.getsize(f51[1][:-4] + '.JPG') == os.path.getsize(os.path.join(D13, '101_2030.JPG')), 'y el JPG de al lado es el suyo, no el otro con sufijo')
+
+        # otro programa termina una foto, y alguien la gira, mientras el agente todavía no llega a ella
+        for i in range(8):
+            como_sdvault(os.path.join(D13, f'101O{2022 + i}.RAW'), os.path.join(m531, f'101O{2060 + i}.RAW'))
+        antes_vault = huella(vault)
+        largo = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        while largo.poll() is None and not os.path.exists(os.path.join(hoy, '101_2060.DNG')):
+            time.sleep(0.01)
+        a_mano = os.path.join(hoy, '101_2067.DNG')
+        m531raw.convertir([os.path.join(D13, '101O2029.RAW')], os.path.join(tmp, 'x.DNG'), rotar='izq')
+        llego_antes = not os.path.exists(a_mano) and largo.poll() is None
+        os.replace(os.path.join(tmp, 'x.DNG'), a_mano)
+        orientacion.anotar(hoy, {'101_2067': dict(giro=1, segura=True, manual=True, motivo='girada a mano')})
+        s7 = largo.communicate(timeout=180)[0]
+        informe['otro_programa_a_la_vez'] = s7
+        chequear(llego_antes and largo.returncode == 0 and orientacion.leer_etiqueta(a_mano) == 8 and orientacion.leer_registro(hoy)['101_2067'].get('manual')
+                 and not portero_arranca(), 'el DNG que otro terminó y se giró a mano mientras tanto se queda como estaba, y la foto cuenta como hecha')
+        chequear(all(os.path.exists(os.path.join(hoy, f'101_{2060 + i}.DNG')) for i in range(8)) and not [f for f in os.listdir(hoy) if 'parcial' in f],
+                 'y las demás se convierten, sin temporales')
 
         # estado ilegible
         bueno = open(estado).read()

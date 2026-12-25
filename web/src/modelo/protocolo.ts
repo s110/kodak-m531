@@ -68,6 +68,11 @@ export type Respuesta =
   | { readonly id: number; readonly ok: true; readonly datos: Datos[Que] }
   | { readonly id: number; readonly ok: false; readonly error: string };
 
+/** Lo primero que manda un Worker: su código ya cargó. */
+export interface Listo {
+  readonly listo: true;
+}
+
 /** Texto de un error para enseñarlo: el final del mensaje, que es donde está el motivo. */
 export function textoDeError(e: unknown): string {
   return String(e instanceof Error && e.message ? e.message : e).slice(-300);

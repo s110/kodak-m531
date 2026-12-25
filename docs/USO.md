@@ -62,7 +62,10 @@ cuántas quedaron con la orientación en duda. Sin fotos nuevas no hace nada.
   (`~/.local/bin/m531-portero`, 328 KB, ~2 MB de memoria, unos milisegundos) que sólo arranca Python si hay
   fotos nuevas que convertir.
 - No pisa un DNG que ya exista con ese nombre en la carpeta del día (p. ej. hecho con `./importar`). Si ese
-  nombre es de otra foto (otra tarjeta con el mismo número), la nueva va a `<fecha>_2`.
+  nombre es de otra foto (otra tarjeta con el mismo número), la nueva va a `<fecha>_2`. Tampoco pisa el que
+  aparezca mientras convierte, así que un giro hecho a mano entretanto se conserva.
+- Si la cámara repite un número en la misma tarjeta, sdvault guarda el segundo RAW como `101O####__<8 hex>.RAW`.
+  También se convierte, con el JPG con sufijo que más se le parezca.
 - Un RAW ilegible no se reintenta. Uno que falló por otra causa (disco lleno, permisos) sí, en el respaldo
   siguiente; el registro lo dice.
 - Si `vistos.json` se daña no convierte nada y avisa. `.venv/bin/python tools/auto_vault.py --base` lo rehace dando
@@ -80,11 +83,14 @@ navegador:
   **Expulsar** saca la SD cuando termina.
 - **Arrastrar RAW** (con sus JPG al lado, o una carpeta entera, p. ej. desde el photovault): convierte cada
   `101O####.RAW` a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha de hoy>/`. Si vuelves a soltar una foto, se reconvierte;
-  otra foto con el mismo número (de otra tarjeta) va a `<fecha>_2`.
+  otra foto con el mismo número (de otra tarjeta) va a `<fecha>_2`. Puedes soltar una carpeta con lo de varias
+  tarjetas: cada RAW va con el JPG de su carpeta. Si son archivos sueltos con el número repetido, con el que más se
+  le parezca.
 - **Balance**: *Auto* (por foto, desde el RAW) o *Cámara* (preset o flash). **Giro**: *Auto* (cada foto según su
   contenido; por omisión), *Apaisada* o *Como el JPG*. Se recuerdan entre sesiones.
 - Una foto con la etiqueta naranja **¿orientación?** es una que no quedó clara (también las que convirtió el
-  agente o `./importar`): sale con el giro más probable; si está mal, gírala, y si está bien no hay que hacer nada.
+  agente o `./importar`): sale con el giro más probable; si está mal, gírala, y si está bien, márcala con ✓.
+- **Revisar N dudosas** trae las de todas las carpetas que nadie ha girado ni marcado todavía. Sólo aparece si queda alguna.
 - En cada foto: ↺ ↻ giran DNG y JPG (sólo cambia la etiqueta, sin recomprimir); el tercer botón la abre en
   Vista Previa; clic en la foto (o Tab hasta ella e Intro) la amplía y la barra espaciadora alterna entre el DNG y el JPG de la cámara.
 - **Abrir carpeta** / **Abrir en darktable**: la carpeta del día.
@@ -110,6 +116,8 @@ política CSP) y funciona sin red una vez cargada.
   sirve para ver encuadre, balance y giro, no para juzgar el revelado final.
 - Salida: el botón de cada foto baja su DNG (y su JPG); **Descargar todo (.zip)**; en Chrome y Edge,
   **Guardar en carpeta**. Un lote de más de 1,9 GB (unas 65 fotos) sale repartido en varios `.zip`.
+- Si en la carpeta elegida ya hay archivos con esos nombres, pregunta antes: o los reemplaza, o guarda todo en una
+  carpeta nueva ahí dentro (`reveal_<fecha>`). Al cerrar o recargar con fotos sin guardar, el navegador avisa.
 - Con un lote a medias: **Balance** y **Giro** valen para lo que se suelte después (lo ya soltado no cambia);
   soltar otra vez una foto la reconvierte en su misma tarjeta con los ajustes de ese momento; *Descargar todo* y
   *Guardar en carpeta* se habilitan cuando no queda ninguna foto por convertir y llevan lo que había al hacer
@@ -143,10 +151,12 @@ cd /Volumes/Datos/proyectos/kodak-m531
 ./importar
 ```
 
+Encuentra sola la tarjeta de la M531, se llame como se llame (`/Volumes/*/DCIM/nnnKM531`, con todas sus carpetas).
 Hace todo: copia los RAW, JPG y `.LOG` nuevos a `dump/<fecha>/`, verifica cada copia con SHA-256,
 convierte cada RAW a DNG en `/Volumes/Datos/personal/Fotos/m531_dng/<fecha>/` con su JPG al lado y enseña un resumen.
 Lo que ya estaba importado se salta. La SD sólo se lee. Después, expulsa la SD desde Finder.
-Si se corta a la mitad, vuelve a correrlo, aunque sea otro día: retoma los DNG que faltaban en su carpeta.
+Si se corta a la mitad, vuelve a correrlo, aunque sea otro día: retoma las copias y los DNG que faltaban en su carpeta.
+Si en la carpeta del día ya hay un DNG de otra foto con ese número, la nueva va con su JPG a `<fecha>_2`.
 
 Opciones útiles:
 
@@ -189,7 +199,8 @@ de fábrica quedaron acostados):
 ```
 
 Sin `--aplicar` no escribe nada. Con `--aplicar` cambia dos bytes por archivo y deja las fechas como estaban.
-No toca un DNG que ya estuviera girado (alguien lo giró a mano) salvo con `--todas`. Se puede repetir.
+No toca un DNG que ya estuviera girado (alguien lo giró a mano) salvo con `--todas`. Una foto que no se pudo mirar
+se queda como está y sale como «sin decidir» (código 1); sin Vision no escribe nada (código 2). Se puede repetir.
 `orientacion.py mirar ARCHIVO…` dice qué decide para una foto y por qué.
 
 Girar después, sin reconvertir (cambia dos bytes del archivo):
@@ -223,11 +234,12 @@ JPG de la cámara.
 
 | Síntoma | Causa y arreglo |
 |---|---|
-| `No encuentro la SD` | La tarjeta no está montada o tiene otro nombre: `./importar --origen "/Volumes/<nombre>/DCIM/101KM531"` |
+| `No encuentro la SD` | La tarjeta no está montada, o sus fotos no están en `DCIM/nnnKM531`: `./importar --origen CARPETA` |
+| `No sé cuál importar` | Hay dos tarjetas de la M531 puestas: saca una, o elige con `--origen "/Volumes/<nombre>/DCIM/101KM531"` |
 | Un blanco sale con dominante | Cuentagotas de darktable sobre el blanco. Si la escena no tiene nada claro y neutro y elegiste un preset: `--balance camara` |
 | Una foto sale acostada o cabeza abajo | Gírala con ↺ ↻ en la ventana, o `m531raw.py rotar --rotar izq …` (`der`, `180`, `no`). Si son muchas de una carpeta vieja: `orientacion.py arreglar` (§3) |
 | Altas luces rosadas | No deberían salir (tope del RAW en 3950). Si salen, baja el punto blanco en el módulo de punto negro/blanco raw de darktable |
-| `no se pudo convertir` en el resumen | RAW truncado (cámara apagada o colgada al guardar). La copia queda en `dump/<fecha>/`; las demás fotos se convierten igual |
+| `RAW cortado` en el resumen, en la ventana o en Reveal | La cámara se apagó o se colgó al guardar: el archivo no mide lo que mide un RAW de la M531. La copia queda en `dump/<fecha>/`; las demás fotos se convierten igual |
 | RAW sin JPG | Normal en modo 3 o si la cámara se colgó o se apagó mientras procesaba (por ejemplo, por disparar encima de la foto anterior): el DNG se hace igual, con el balance de la escena |
 | JPG con franjas de ruido violeta o un bloque negro abajo | Se tocó el disparador antes de que terminara de procesar esa foto. El RAW está bien: usa el DNG. Espera 15 s entre fotos |
 | JPG entero en colores falsos (violeta, amarillo, tres copias apiladas, banda gris) y RAW de 14,1 MB | Se disparó mientras la cámara mostraba "Run…" tras encender: la foto se capturó antes de que M4L pusiera el modo 4. El RAW (8 bits) está bien: usa el DNG. Tras encender, espera a que desaparezca "Run…" |

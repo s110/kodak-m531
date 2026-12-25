@@ -69,6 +69,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; }
 .pie .m { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pie .err { color: var(--err); font-size: 12px; white-space: normal; }
 .ic { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border-radius: 7px; }
+.ic[hidden] { display: none; }
 .ic svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .etq { position: absolute; top: 8px; left: 8px; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
 .etq.duda { left: auto; right: 8px; background: #c77700; }
@@ -119,6 +120,7 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
   <input type="file" id="elegir" multiple accept=".raw,.RAW,.jpg,.JPG" hidden>
   <div id="resumen">
     <span id="cuenta" role="status"></span><span class="sp"></span>
+    <button id="dudosas" title="Las que se convirtieron sin que quedara claro hacia dónde van, también las del respaldo automático" hidden></button>
     <button id="carpeta">Abrir carpeta</button>
     <button id="darktable">Abrir en darktable</button>
   </div>
@@ -129,18 +131,18 @@ details pre { background: var(--panel); border: 1px solid var(--line); border-ra
 <div id="aviso" role="status"></div>
 <script>
 const TOKEN = '__TOKEN__';
-const RE = /^(\d{3})([Ob_])(\d{4})\.(RAW|JPG)$/i;
+const RE = /^(\d{3})([Ob_])(\d{4})(__[0-9a-f]{8})?\.(RAW|JPG)$/i;   // el sufijo lo pone sdvault a un nombre repetido
 const opc = { balance: 'auto', rotar: 'auto' };
 // el giro recordado de antes de que existiera "Auto" no cuenta: clave nueva
 const CLAVE = k => 'm531_' + k + (k === 'rotar' ? '_v2' : '');
 const $ = s => document.querySelector(s);
-const fichas = new Map();          // clave (número) → {el, datos}
-let pendientes = 0, hechos = 0, fallos = 0;
+const fichas = new Map();          // clave (carpeta y número, o ruta del DNG) → {el, datos, fase}
 const SIN_SERVIDOR = 'el conversor no contesta: vuelve a abrirlo';
 
 const ICON = {
   izq: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v6h6"/></svg>',
   der: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
+  bien: '<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>',
   abrir: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
 };
 
@@ -166,11 +168,12 @@ for (const k of ['balance', 'rotar']) {
   const b = v && document.querySelector(`.seg[data-opc="${k}"] button[data-v="${v}"]`); if (b) b.click();
 }
 
-function contar() {
-  const t = [];
-  if (pendientes) t.push(`convirtiendo ${pendientes}…`);
-  if (hechos) t.push(`${hechos} DNG listos`);
-  if (fallos) t.push(`${fallos} con error`);
+function contar() {                 // fotos, no conversiones: una reconvertida sigue siendo una
+  const n = { curso: 0, lista: 0, error: 0 }, t = [];
+  for (const f of fichas.values()) n[f.fase]++;
+  if (n.curso) t.push(`convirtiendo ${n.curso}…`);
+  if (n.lista) t.push(`${n.lista} DNG ${n.lista === 1 ? 'listo' : 'listos'}`);
+  if (n.error) t.push(`${n.error} con error`);
   $('#cuenta').textContent = t.join(' · ');
   $('#zona').classList.toggle('compacta', fichas.size > 0);
 }
@@ -178,32 +181,34 @@ function contar() {
 function tarjeta(clave, titulo) {
   let f = fichas.get(clave);
   if (f) {                          // la misma foto otra vez: se reconvierte en su tarjeta
-    f.vista = null;
+    f.vista = null; f.fase = 'curso';
     f.el.querySelector('.marco').innerHTML = '<div class="cargando"></div><span class="estado">en cola</span>';
     f.el.querySelectorAll('.ic').forEach(b => b.disabled = true);
-    ampliable(f, false);
+    ampliable(f, false); contar();
     return f;
   }
   const el = document.createElement('div');
   el.className = 'foto';
   el.innerHTML = `<div class="marco"><div class="cargando"></div><span class="estado">en cola</span></div>
     <div class="pie"><div class="t"><div class="n"></div><div class="m"></div></div>
+    <button class="ic" data-a="bien" title="Así está bien: quitarle la duda" aria-label="La orientación está bien" hidden>${ICON.bien}</button>
     <button class="ic" data-a="izq" title="Girar a la izquierda" aria-label="Girar a la izquierda" disabled>${ICON.izq}</button>
     <button class="ic" data-a="der" title="Girar a la derecha" aria-label="Girar a la derecha" disabled>${ICON.der}</button>
     <button class="ic" data-a="abrir" title="Abrir en Vista Previa" aria-label="Abrir en Vista Previa" disabled>${ICON.abrir}</button></div>`;
   el.querySelector('.n').textContent = titulo;
   el.dataset.clave = clave;
   $('#rejilla').prepend(el);
-  f = { el, datos: null, vista: null, trabajo: Promise.resolve() };
+  f = { el, datos: null, vista: null, fase: 'curso', trabajo: Promise.resolve() };
   fichas.set(clave, f);
   el.querySelector('.pie').addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || !f.datos) return;
     if (b.dataset.a === 'abrir') return api('/api/abrir', { que: 'vista', dng: f.datos.dng });
-    const giros = el.querySelectorAll('[data-a="izq"], [data-a="der"]');
+    const giros = el.querySelectorAll('[data-a="izq"], [data-a="der"], [data-a="bien"]');
     giros.forEach(x => x.disabled = true);
-    const r = await api('/api/girar', { dng: f.datos.dng, sentido: b.dataset.a });
+    const r = b.dataset.a === 'bien' ? await api('/api/bien', { dng: f.datos.dng })
+      : await api('/api/girar', { dng: f.datos.dng, sentido: b.dataset.a });
     giros.forEach(x => x.disabled = false);
-    if (r.ok) mostrar(clave, r); else aviso(r.error);
+    if (r.ok) { mostrar(clave, r); mirarDudosas(); } else aviso(r.error);
   });
   const marco = el.querySelector('.marco');
   marco.addEventListener('click', () => marco.tabIndex === 0 && ampliar(f.datos));
@@ -216,6 +221,7 @@ function ampliable(f, si) {
   if (si) { m.tabIndex = 0; m.setAttribute('role', 'button'); m.setAttribute('aria-label', 'Ampliar ' + f.datos.nombre); }
   else for (const a of ['tabindex', 'role', 'aria-label']) m.removeAttribute(a);
 }
+function fase(clave, cual) { fichas.get(clave).fase = cual; contar(); }
 function estado(clave, txt) { const e = fichas.get(clave).el.querySelector('.estado'); if (e) e.textContent = txt; }
 function vistaURL(d, que = 'dng', tam = 900) { return `/api/vista?t=${TOKEN}&que=${que}&tam=${tam}&dng=${encodeURIComponent(d.dng)}&v=${d.v}-${d.giro}`; }
 
@@ -236,13 +242,16 @@ function pedirVista(f) {
     m.replaceChildren(img, etq('etq', 'DNG'));
     if (d.duda) {                   // la orientación no quedó clara: se avisa, con los botones de girar al lado
       const q = etq('etq duda', '¿orientación?');
-      q.title = 'No quedó clara (' + (d.motivo || 'sin señales') + '). Si está mal, gírala; si está bien, no hace falta nada.'; m.append(q);
+      q.title = 'No quedó clara (' + (d.motivo || 'sin señales') + '). Si está mal, gírala; si está bien, márcala con ✓.'; m.append(q);
     }
   };
 }
 
 function mostrar(clave, d) {
   const f = fichas.get(clave); f.datos = Object.assign(f.datos || {}, d);
+  for (const [k, otra] of fichas)   // la misma foto traída de otra carpeta, o de la SD: una sola tarjeta por DNG
+    if (otra !== f && otra.fase === 'lista' && otra.datos.dng === d.dng) { porVer.unobserve(otra.el); otra.el.remove(); fichas.delete(k); }
+  fase(clave, 'lista');
   estado(clave, 'preparando la vista');
   porVer.unobserve(f.el); porVer.observe(f.el);
   ampliable(f, true);
@@ -253,9 +262,11 @@ function mostrar(clave, d) {
   meta.textContent = meta.title = [dd.formato, dd.balance && 'balance ' + dd.balance.replace('_', ' '),
     dd.jpg ? 'con JPG' : 'sin JPG'].filter(Boolean).join(' · ');
   f.el.querySelectorAll('.ic').forEach(b => b.disabled = false);
+  f.el.querySelector('[data-a="bien"]').hidden = !dd.duda;
 }
 function fallo(clave, msg) {
   const f = fichas.get(clave);
+  fase(clave, 'error');
   f.vista = null; porVer.unobserve(f.el); ampliable(f, false);
   f.el.querySelector('.marco').innerHTML = '<span class="etq">error</span>';
   const m = f.el.querySelector('.m'); m.className = 'err'; m.textContent = msg;
@@ -289,63 +300,76 @@ document.addEventListener('keydown', e => {   // en captura: con el visor abiert
 }, true);
 
 // ---- archivos soltados: agrupar por disparo, subir JPG y RAW, convertir (3 a la vez)
-async function leerEntrada(ent, out) {
-  if (ent.isFile) return new Promise(r => ent.file(f => { out.push(f); r(); }, r));
+async function leerEntrada(ent, out, carpeta) {
+  if (ent.isFile) return new Promise(r => ent.file(f => { out.push({ f, carpeta }); r(); }, r));
   if (ent.isDirectory) {
     const lector = ent.createReader();
     for (;;) {
       const lote = await new Promise(r => lector.readEntries(r, () => r([])));
       if (!lote.length) break;
-      for (const e of lote) await leerEntrada(e, out);
+      for (const e of lote) await leerEntrada(e, out, carpeta + ent.name + '/');
     }
   }
 }
 const cola = []; let activos = 0;
-function encolar(t) { cola.push(t); pendientes++; contar(); bombear(); }
+function encolar(t) { cola.push(t); bombear(); }
 function bombear() {
   while (activos < 3 && cola.length) {
     const t = cola.shift(); activos++;
-    t().finally(() => { activos--; pendientes--; contar(); bombear(); });
+    t().finally(() => { activos--; bombear(); });
   }
 }
-function recibir(archivos) {
+function recibir(archivos) {        // [{ f: File, carpeta }]: dos tarjetas repiten números, así que el par es de su carpeta
   const grupos = new Map();
   let ignorados = 0;
-  for (const f of archivos) {
+  for (const { f, carpeta } of archivos) {
     const m = f.name.match(RE);
     if (!m) { if (!f.name.startsWith('.')) ignorados++; continue; }
-    const clave = m[1] + m[3];
-    const g = grupos.get(clave) || { raws: [], jpg: null, titulo: `${m[1]}_${m[3]}` };
-    if (m[4].toUpperCase() === 'JPG') g.jpg = f; else g.raws.push(f);
-    grupos.set(clave, g);
+    const g = grupos.get(carpeta + m[1] + m[3]) || { pre: m[1], num: m[3], raws: [], jpgs: [] };
+    (m[5].toUpperCase() === 'JPG' ? g.jpgs : g.raws).push({ f, letra: m[2].toUpperCase(), sufijo: m[4] || '' });
+    grupos.set(carpeta + m[1] + m[3], g);
   }
-  let n = 0;
-  for (const [clave, g] of [...grupos].sort()) {
-    const O = g.raws.find(f => f.name.toUpperCase()[3] === 'O');
-    if (!O) continue;
-    n++;
-    tarjeta(clave, g.titulo); estado(clave, 'en cola');
+  const fotos = [];                 // { clave, titulo, sube: [[nombre, File]…, el RAW al final] }
+  for (const [clave, { pre, num, raws, jpgs }] of [...grupos].sort()) {
+    const deO = raws.filter(x => x.letra === 'O'), titulo = `${pre}_${num}`;
+    const repetido = deO.filter(x => !x.sufijo).length > 1;   // sueltos de varias carpetas: no se sabe de cuál es cada JPG
+    deO.forEach((O, i) => {
+      if (!O.sufijo && !repetido) {
+        const suyos = [...jpgs, ...raws.filter(x => x.letra !== 'O')].filter(x => !x.sufijo);
+        return fotos.push({ clave, titulo, sube: [...suyos, O].map(x => [x.f.name, x.f]) });
+      }
+      // con sufijo se suben todos los JPG que podrían ser el suyo, cada uno con su nombre, y el servidor elige
+      const con = k => '__' + k.toString(16).padStart(8, '0');
+      fotos.push({ clave: clave + (O.sufijo || con(i)), titulo,
+        sube: [...jpgs.filter(j => !j.sufijo === !O.sufijo).map((j, k) => [`${titulo}${con(k)}.JPG`, j.f]), [`${pre}O${num}${con(0)}.RAW`, O.f]] });
+    });
+  }
+  for (const { clave, titulo, sube } of fotos) {
+    tarjeta(clave, titulo);
     const lote = crypto.randomUUID();   // lo que se sube para esta foto esta vez; no se mezcla con otra subida
     const ficha = fichas.get(clave);
     const convertir = async () => {
-      estado(clave, 'subiendo');
-      for (const f of [...(g.jpg && g.jpg.size ? [g.jpg] : []), ...g.raws]) {
-        const r = await api('/api/subir', f, { 'X-Nombre': encodeURIComponent(f.name), 'X-Lote': lote });
-        if (!r.ok) { fallos++; return fallo(clave, r.error); }
+      fase(clave, 'curso'); estado(clave, 'subiendo');
+      for (const [nombre, f] of sube) {
+        if (/\.jpg$/i.test(nombre) && !f.size) continue;
+        const r = await api('/api/subir', f, { 'X-Nombre': encodeURIComponent(nombre), 'X-Lote': lote });
+        if (!r.ok) return fallo(clave, r.error);
       }
       estado(clave, 'convirtiendo');
-      const r = await api('/api/convertir', { nombre: O.name, lote, ...opc });
-      if (r.ok) { hechos++; mostrar(clave, r); } else { fallos++; fallo(clave, r.error); }
+      const r = await api('/api/convertir', { nombre: sube[sube.length - 1][0], lote, ...opc });
+      if (r.ok) mostrar(clave, r); else fallo(clave, r.error);
+      if (r.duda) mirarDudosas();
     };
     // la misma foto soltada otra vez espera a que acabe la anterior: la tarjeta queda con la última
     encolar(() => ficha.trabajo = ficha.trabajo.then(convertir));
   }
-  if (!n) aviso(ignorados ? 'No hay RAW de la M531 (101O####.RAW) entre esos archivos' : 'Nada que convertir');
+  if (!fotos.length) aviso(ignorados ? 'No hay RAW de la M531 (101O####.RAW) entre esos archivos' : 'Nada que convertir');
 }
 const zona = $('#zona');
 zona.addEventListener('click', () => $('#elegir').click());
 zona.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#elegir').click(); } });
-$('#elegir').addEventListener('change', e => { recibir([...e.target.files]); e.target.value = ''; });
+const sueltos = archivos => [...archivos].map(f => ({ f, carpeta: '' }));
+$('#elegir').addEventListener('change', e => { recibir(sueltos(e.target.files)); e.target.value = ''; });
 const traeArchivos = e => [...e.dataTransfer.types].includes('Files');   // no un texto o un enlace de la página
 document.addEventListener('dragover', e => { if (traeArchivos(e)) { e.preventDefault(); zona.classList.add('sobre'); } });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) zona.classList.remove('sobre'); });
@@ -355,7 +379,9 @@ document.addEventListener('drop', async e => {
   e.preventDefault();
   const ents = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   const out = [];
-  if (ents.length) for (const en of ents) await leerEntrada(en, out); else out.push(...e.dataTransfer.files);
+  // dos carpetas soltadas a la vez pueden llamarse igual (101KM531): las distingue su lugar
+  if (ents.length) for (const [i, en] of ents.entries()) await leerEntrada(en, out, en.isDirectory ? `${i}/` : '');
+  else out.push(...sueltos(e.dataTransfer.files));
   recibir(out);
 });
 
@@ -367,12 +393,27 @@ async function sondear() {
   if (s.caido) { p.className = 'pill'; p.querySelector('span').textContent = 'conversor cerrado: vuelve a abrirlo'; return; }
   sdHay = s.sd;
   p.className = 'pill' + (s.sd ? ' on' : '');
-  p.querySelector('span').textContent = s.sd ? `SD conectada · ${s.sd_raw} RAW` : 'sin SD';
+  p.querySelector('span').textContent = s.sd ? `SD conectada · ${s.sd_raw} RAW` : s.sd_aviso || 'sin SD';
   $('#importar').disabled = !s.sd || importando;
   $('#expulsar').disabled = !s.sd || importando;
   if (s.importando && !importando) seguirImportacion();   // la página se recargó a mitad de una importación
 }
 setInterval(sondear, 4000); sondear();
+
+// ---- fotos con la orientación en duda: las de ahora y las que convirtieron el respaldo automático o ./importar
+let dudosas = [];
+async function mirarDudosas() {
+  const r = await api('/api/dudosas');
+  dudosas = r.ok ? r.dngs : [];
+  const b = $('#dudosas');
+  b.hidden = !dudosas.length;
+  b.textContent = `Revisar ${dudosas.length} ${dudosas.length === 1 ? 'dudosa' : 'dudosas'}`;
+}
+$('#dudosas').addEventListener('click', () => {
+  for (const d of [...dudosas].reverse()) if (![...fichas.values()].some(f => f.datos && f.datos.dng === d.dng)) { tarjeta(d.dng, d.nombre); mostrar(d.dng, d); }
+  $('#rejilla').scrollIntoView();
+});
+mirarDudosas();
 
 $('#importar').addEventListener('click', async () => {
   const r = await api('/api/importar', opc);
@@ -389,9 +430,10 @@ function seguirImportacion() {
     reg.querySelector('pre').textContent = (s.lineas || []).join('\n');
     if (s.corriendo) return setTimeout(tick, 700);
     importando = false; $('#importar').textContent = 'Importar de la SD'; sondear();
-    for (const d of s.dngs) { const k = d.dng; tarjeta(k, d.nombre); hechos++; mostrar(k, d); }
-    contar();
-    aviso(s.codigo ? 'Importación con errores: mira el registro' : (s.dngs.length ? `${s.dngs.length} DNG nuevos` : 'Nada nuevo en la SD'));
+    for (const d of s.dngs) { const k = d.dng; tarjeta(k, d.nombre); mostrar(k, d); }
+    await mirarDudosas();
+    const quedan = dudosas.length ? ` · ${dudosas.length} con la orientación en duda` : '';
+    aviso(s.codigo ? 'Importación con errores: mira el registro' : (s.dngs.length ? `${s.dngs.length} DNG nuevos` : 'Nada nuevo en la SD') + quedan);
     if (!s.codigo) reg.open = false;
   };
   tick();

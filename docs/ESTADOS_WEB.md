@@ -6,8 +6,8 @@ DOM y promesas. El código está en `web/src/`; la prueba que recorre estas tabl
 
 ## Reglas comunes
 
-- **Un dueño por estado.** Todo el estado de la página vive en cinco variables de `pagina/app.ts`
-  (`opciones`, `tarjetas`, `exportacion`, `visor`, `arrastrando`) y en la cola de Workers (`pagina/cola.ts`).
+- **Un dueño por estado.** Todo el estado de la página vive en seis variables de `pagina/app.ts`
+  (`opciones`, `tarjetas`, `exportacion`, `visor`, `arrastrando`, `guardadas`) y en la cola de Workers (`pagina/cola.ts`).
 - **Las transiciones son funciones puras** de `modelo/estado.ts` sobre uniones discriminadas, con `switch`
   exhaustivo (`nunca(x: never)`): un estado o evento nuevo sin tratar no compila.
 - **Una transición que no está en la tabla no hace nada**: devuelve el mismo valor que recibió.
@@ -48,6 +48,9 @@ cada vez que hace falta, y `textoResumen()` lo escribe. Invariante: el resumen d
 | Trabajo | encolado, corriendo, resuelto (ok, error o cancelada) | encolado → corriendo → resuelto; encolado → resuelto (cancelada, no se envía); corriendo → resuelto (cancelada: el Worker termina y su respuesta se descarta) |
 | Obrero | libre, ocupado, muerto | libre ⇄ ocupado; cualquiera → muerto (`error` o `messageerror`): falla su trabajo, sale del grupo y se repone cuando haga falta |
 
+Los obreros se crean todos al abrir la página (`preparar()`): después puede faltar la red. Lo primero que manda cada uno
+es `listo`; si muere sin haberlo mandado, su código no llegó y el error habla de la conexión, no de la memoria.
+
 Dos prioridades: `primero` (revelado del visor, CRC de la exportación) pasa por delante de `lote` (conversiones).
 Invariantes: un trabajo se resuelve exactamente una vez; un obrero ocupado tiene un solo trabajo; un obrero
 muerto no está en el grupo; una respuesta sólo vale para el trabajo en curso de ese obrero y con su `id`.
@@ -74,6 +77,13 @@ que nadie se lleve un .zip incompleto creyendo que es el lote. Mientras tanto ca
 su botón. **Lo exportado es lo que había al hacer clic**: girar una tarjeta o soltar más archivos durante la
 exportación no la cambia y vale para la siguiente. Invariantes: los botones están habilitados si y sólo si se
 puede exportar; el rótulo "Preparando…" / "Guardando…" aparece sólo en `exportando`; una exportación a la vez.
+
+**Guardar en carpeta no pisa sin preguntar.** Si algún nombre ya está en la carpeta elegida se pregunta una vez, por
+todos: o se reemplazan, o el lote entero va a una carpeta nueva dentro de ella (`reveal_<fecha>`, `_2`, `_3`…).
+
+**Fotos sin guardar.** `guardadas` recuerda qué `Foto` salió ya, por cualquiera de los tres caminos; al girarla es otra y
+hay que volver a guardarla. Mientras haya alguna sin guardar, en curso o una exportación en marcha, cerrar o recargar
+pregunta antes (`onbeforeunload`); si no, no hay manejador puesto.
 
 ## 6. Visor
 
@@ -144,10 +154,17 @@ que el siguiente arranque sabe leer. Las pruebas son `tools/e2e_conversor.py`, `
 **Una foto en la carpeta de salida** (`conversor_ui.convertir_uno`, `importar_sd.convertir_dia`)
 - `falta → temporal → hecha`. "Hecha" es que exista el DNG con su nombre. El agente y el conversor lo ponen al
   final, con el JPG y la nota de `orientacion.json` ya en su sitio.
+- El nombre definitivo se toma sólo si está libre (`poner_sin_pisar`). Si otro programa lo tomó mientras se convertía,
+  se mira de qué foto es: la misma se deja como esté, con su giro a mano si lo tiene; con otra, se va a la carpeta
+  siguiente. Sólo reemplaza un DNG la ventana, cuando se suelta otra vez una foto que ya lo tenía.
+- Un RAW que no mide lo que escribe la cámara no se convierte: `RAW cortado` (`exigir_entero`; en Reveal, `camaras/m531.ts`).
+  Sólo `m531raw.py dng`, a mano, lo intenta igual.
 - El temporal es `.<nombre>.<pid>.parcial`: el agente, el conversor e `./importar` pueden coincidir en la misma foto
   (al meter la SD corre el agente, y quizá alguien importa a mano). El de un proceso muerto lo borra la siguiente corrida.
 - El número se repite entre tarjetas. Si el DNG de la carpeta del día lleva otros píxeles (`misma_foto`), la foto
-  va a `<fecha>_2` (`lugar_para`).
+  va a `<fecha>_2` (`lugar_para`), también en `./importar`. En `resumen.json`, `copia` dice de qué carpeta de copias
+  salió un DNG que está en otra. Un RAW con el sufijo de sdvault (`__<8 hex>`) toma, de los JPG con sufijo de su número,
+  el que se parece a él (`convertir_repetido`).
 
 **`tools/conversor_ui.py`**
 
@@ -155,7 +172,7 @@ que el siguiente arranque sabe leer. Las pruebas son `tools/e2e_conversor.py`, `
 |---|---|---|
 | Lote subido (una foto soltada) | `subiendo → convirtiendo → borrado` | carpeta propia por lote: un RAW sólo se junta con el JPG que se soltó con él |
 | Foto convertida | `convertir` y `girar` de una en una | cerrojo por nombre de foto |
-| Procesos de conversión | `sano → roto → repuesto` | si uno muere, el grupo se repone y la foto se intenta otra vez; si muere el conversor, se van con él (también los del agente y los de `./importar`) |
+| Procesos de conversión | `no hay → sano → roto`; `sano → no hay` tras 60 s sin convertir | se crean al hacer falta; si uno muere, el grupo se repone y la foto se intenta otra vez; si muere el conversor, se van con él (también los del agente y los de `./importar`) |
 | Vista previa de una tarjeta | `sin pedir → pedida → pintada` | se pide cuando la tarjeta está a la vista; miniaturas de a dos, la del visor no espera |
 | Importación (`imp`) | `reposo → corriendo → terminada(código)` | sale de `corriendo` pase lo que pase; mientras tanto no se expulsa la SD |
 | Instancia (`ESTADO`: puerto, token, pid) | `no hay → corriendo → cerrada` | un archivo viejo se detecta porque la petición falla |
@@ -167,7 +184,8 @@ una importación, la sigue.
 **`tools/importar_sd.py`**, por carpeta de copias
 - `copiando → por convertir → lista`. Las dos primeras llevan `.por_convertir`; se quita cuando cada RAW tiene su DNG
   o es ilegible. La importación siguiente anota las copias que falten en `SHA256SUMS` y hace los DNG de toda carpeta
-  con la marca, sea del día que sea. Convierte de a dos, cada RAW en otro proceso; los nombres y las notas los pone
+  con la marca, sea del día que sea. Lo que falte copiar de un disparo cuyo RAW está en una de esas carpetas (su JPG) va
+  a ella, no a la del día. Convierte de a dos, cada RAW en otro proceso; los nombres y las notas los pone
   siempre el principal, en orden.
 - Una importación a la vez (`flock` sobre la carpeta de copias).
 
@@ -176,6 +194,7 @@ una importación, la sigue.
 | Estado | Evento | Pasa a |
 |---|---|---|
 | nuevo | convertido, ya existía o RAW ilegible | visto (definitivo) |
+| nuevo | otro programa puso un DNG con su nombre mientras se convertía | nuevo; la tanda siguiente mira de qué foto es |
 | nuevo | fallo ajeno al RAW: disco lleno, permisos, un proceso que muere | nuevo; se reintenta en el próximo respaldo |
 
 Una corrida a la vez (`flock`), estado guardado tras cada foto. Al acabar una tanda vuelve a mirar el vault: el
