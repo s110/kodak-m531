@@ -56,12 +56,17 @@ def main():
         if os.path.exists(jpg) and os.path.getsize(jpg) > 10_000:
             shutil.copy2(jpg, destino)
             copia = os.path.join(destino, os.path.basename(jpg))
-        p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', os.path.join(origen, f),
-                            '-o', importar_sd.parcial(dng)], capture_output=True, text=True)
-        if p.returncode:
+        try:
+            importar_sd.exigir_entero([os.path.join(origen, f)])
+            p = subprocess.run([sys.executable, os.path.join(AQUI, 'm531raw.py'), 'dng', os.path.join(origen, f),
+                                '-o', importar_sd.parcial(dng)], capture_output=True, text=True)
+            error = p.stderr.strip()[-300:] if p.returncode else None
+        except ValueError as e:
+            error = str(e)
+        if error is not None:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(importar_sd.parcial(dng))
-            item.update(estado='error', error=p.stderr.strip()[-300:])
+            item.update(estado='error', error=error)
             if copia:                                    # sin DNG: el JPG se decide solo
                 d = orientacion.decidir_jpg(copia)
                 m531raw.poner_orientacion(copia, m531raw._ETIQUETA_GIRO[d['giro']])

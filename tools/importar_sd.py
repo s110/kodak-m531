@@ -6,11 +6,13 @@ uso:  ./importar                       (con la SD montada; equivale a .venv/bin/
       ./importar --origen CARPETA --copias DIR --destino DIR --fecha AAAA-MM-DD
 
 Qué hace, en orden:
-  1. Lee "/Volumes/NO NAME/DCIM/101KM531" (RAW y JPG) y los .LOG de la carpeta Batch de la SD.
+  1. Busca la tarjeta de la M531 que esté puesta, se llame como se llame (/Volumes/*/DCIM/nnnKM531), y lee sus RAW y
+     JPG y los .LOG de su carpeta Batch.
   2. Copia lo que no estaba ya importado a <copias>/<fecha>/ y verifica cada copia con SHA-256
      (lo leído de la SD contra lo releído del disco). Deja SHA256SUMS en la carpeta.
   3. Convierte cada RAW a DNG en <destino>/<fecha>/, dos a la vez, con su JPG al lado. La orientación de los dos sale
-     del contenido de la foto (tools/orientacion.py): sólo cambia la etiqueta, no los píxeles.
+     del contenido de la foto (tools/orientacion.py): sólo cambia la etiqueta, no los píxeles. Si ahí ya está el DNG
+     de otra foto con el mismo número (otra tarjeta, contador reiniciado), va con su JPG a <fecha>_2, _3…
   4. Imprime un resumen, con las fotos cuya orientación quedó en duda (también en orientacion.json, que
      el conversor usa para señalarlas). Código de salida 1 si algo falló.
 
@@ -48,12 +50,33 @@ sys.path.insert(0, AQUI)
 import m531raw  # noqa: E402
 import orientacion  # noqa: E402
 
-ORIGEN = '/Volumes/NO NAME/DCIM/101KM531'
+VOLUMENES = os.environ.get('M531_VOLUMENES', '/Volumes')     # otra carpeta, con tarjetas de mentira: pruebas
 DESTINO = '/Volumes/Datos/personal/Fotos/m531_dng'   # en el NVMe, no en el disco interno
 TROZO = 4 << 20
 POR_CONVERTIR = '.por_convertir'                     # en la carpeta de copias: falta hacer sus DNG
 RE_FOTO = re.compile(r'(\d{3})([Ob_])(\d{4})\.(RAW|JPG)$', re.I)
+RE_DCIM = re.compile(r'\d{3}KM531', re.I)
 FORMATOS = {28_200_960: 'modo 3, 16 bits', 14_100_480: 'modo 0 (P8), 8 bits con curva', 17_625_600: 'modo 2, 10 bits'}
+
+
+def carpetas_sd(origen=None):
+    """Las carpetas DCIM/nnnKM531 de la tarjeta puesta, o `origen` si se pidió una. Ni el nombre del volumen ni el número
+    son fijos. Vacío si no hay ninguna; ValueError si hay más de una tarjeta: no se adivina cuál."""
+    if origen:
+        return [origen] if os.path.isdir(origen) else []
+    tarjetas = {}
+    for n in sorted(os.listdir(VOLUMENES)) if os.path.isdir(VOLUMENES) else []:   # sólo macOS monta ahí
+        raiz = os.path.join(VOLUMENES, n)
+        if os.path.islink(raiz):                         # el disco del sistema
+            continue
+        with contextlib.suppress(OSError):               # sin DCIM, o no se deja leer
+            dcim = os.path.join(raiz, 'DCIM')
+            hay = [os.path.join(dcim, c) for c in sorted(os.listdir(dcim)) if RE_DCIM.fullmatch(c)]
+            if hay:
+                tarjetas[n] = [c for c in hay if os.path.isdir(c)]
+    if len(tarjetas) > 1:
+        raise ValueError(f"hay más de una tarjeta de la M531 puesta: {', '.join(tarjetas)}")
+    return next(iter(tarjetas.values()), [])
 
 
 def sha_archivo(ruta):
@@ -97,6 +120,73 @@ def limpiar_parciales(carpeta):
                 os.remove(os.path.join(carpeta, n))
         except (OSError, OverflowError):
             pass
+
+
+def poner_sin_pisar(tmp, final):
+    """Da a `tmp` su nombre definitivo sólo si está libre. False si ya existe (y `tmp` se queda como estaba)."""
+    try:
+        os.link(tmp, final)                              # falla si existe: entre mirar y poner no hay hueco
+    except FileExistsError:
+        return False
+    except OSError:                                      # un disco sin enlaces duros (exFAT)
+        if os.path.exists(final):
+            return False
+        os.replace(tmp, final)
+        return True
+    os.remove(tmp)
+    return True
+
+
+def exigir_entero(campos):
+    """ValueError si el RAW no mide lo que escribe la cámara en alguno de sus modos: se apagó o se colgó al guardarlo.
+    m531raw adivinaría el formato, y sale un DNG recortado, con el rojo y el azul cambiados, que parece bueno."""
+    n = os.path.getsize(campos[0])
+    if len(campos) == 1 and n not in m531raw.PERFILES:
+        medidas = ', '.join(map(str, sorted(m531raw.PERFILES)))
+        raise ValueError(f'RAW cortado: {n} bytes (la M531 los escribe de {medidas})')
+
+
+def misma_foto(campos, dng):
+    """¿El DNG lleva los píxeles de este RAW? Si alguno de los dos no se deja leer se supone que sí: no hay
+    motivo para creer que sean dos fotos."""
+    try:
+        del_dng = orientacion.leer_dng(dng)[0]
+        del_raw = m531raw.analizar(campos)[0]
+    except (Exception, SystemExit):
+        return True
+    return del_dng.shape == del_raw.shape and bool((del_dng == del_raw).all())
+
+
+def lugares(destino, dia, base):
+    """Rutas donde puede estar el DNG de una foto: en <dia>, <dia>_2, <dia>_3…"""
+    m = re.fullmatch(r'(\d{4}-\d\d-\d\d)_(\d+)', dia)
+    fecha, k = (m[1], int(m[2])) if m else (dia, 1)
+    while True:
+        yield os.path.join(destino, fecha if k == 1 else f'{fecha}_{k}', base + '.DNG')
+        k += 1
+
+
+def lugar_para(destino, dia, base, campos):
+    """Dónde va el DNG de esta foto y si ya está hecho: (ruta, hecho). El número de la cámara se repite (otra
+    tarjeta, contador reiniciado): si en la carpeta del día ese nombre es de otra foto, va a <dia>_2, _3…"""
+    for dng in lugares(destino, dia, base):
+        if not os.path.exists(dng):
+            return dng, False
+        if misma_foto(campos, dng):
+            return dng, True
+
+
+def poner_dng(tmp, destino, dia, base, campos):
+    """Da su nombre a un DNG recién hecho: (ruta, puesto). Mientras se convertía, otro programa pudo dejar ahí esta
+    misma foto, quizá ya girada a mano (se queda la suya), u otra con el mismo número (ésta va a la carpeta siguiente)."""
+    while True:
+        dng, hecho = lugar_para(destino, dia, base, campos)
+        if hecho:
+            os.remove(tmp)
+            return dng, False
+        os.makedirs(os.path.dirname(dng), exist_ok=True)
+        if poner_sin_pisar(tmp, dng):
+            return dng, True
 
 
 def _con_el_padre():
@@ -206,17 +296,17 @@ def descripcion(info):
 NOMBRES_GIRO = {v: k for k, v in m531raw.GIROS.items()}
 
 
-def orientar_jpg_suelto(jpg, notas, base):
+def orientar_jpg_suelto(jpg, d=None):
     """Un JPG sin RAW: su etiqueta sale de su propio contenido (o, si es de cuando el sensor de la cámara
-    funcionaba, queda como la cámara lo guardó). `base` es el nombre de la foto en `notas`."""
-    d = orientacion.decidir_jpg(jpg)
+    funcionaba, queda como la cámara lo guardó). `d` es la decisión, si ya se tomó. Devuelve la nota para el registro."""
+    d = d or orientacion.decidir_jpg(jpg)
     m531raw.poner_orientacion(jpg, m531raw._ETIQUETA_GIRO[d['giro']])
-    notas[base] = orientacion.resumen_decision(d)
+    return orientacion.resumen_decision(d)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--origen', default=ORIGEN, help='carpeta DCIM de la SD (por omisión %(default)s)')
+    ap.add_argument('--origen', help='carpeta DCIM/nnnKM531 de la SD (por omisión, las de la tarjeta que esté puesta)')
     ap.add_argument('--batch', help='carpeta de los .LOG (por omisión Batch/ en la raíz de la SD)')
     ap.add_argument('--copias', default=os.path.join(RAIZ, 'dump'), help='dónde guardar las copias verificadas')
     ap.add_argument('--destino', default=DESTINO, help='dónde dejar DNG y JPG')
@@ -232,16 +322,21 @@ def main(argv=None):
     a = ap.parse_args(argv)
     verticales = lista_numeros(a.verticales)
 
-    origen = os.path.realpath(a.origen)
-    if not os.path.isdir(origen):
-        print(f'No encuentro la SD: {a.origen} no existe. ¿Está montada? (con otra ruta: --origen CARPETA)')
+    try:
+        origenes = [os.path.realpath(o) for o in carpetas_sd(a.origen)]
+    except ValueError as e:
+        print(f'No sé cuál importar: {e}. Deja una sola o elige con --origen CARPETA.')
         return 2
-    raiz_sd = os.path.dirname(os.path.dirname(origen))
+    if not origenes:
+        falta = f'{a.origen} no existe' if a.origen else f'ninguna tarjeta en {VOLUMENES} tiene DCIM/nnnKM531'
+        print(f'No encuentro la SD: {falta}. ¿Está montada? (con otra ruta: --origen CARPETA)')
+        return 2
+    raiz_sd = os.path.dirname(os.path.dirname(origenes[0]))
     batch = os.path.realpath(a.batch) if a.batch else os.path.join(raiz_sd, 'Batch')
     copias, destino = os.path.realpath(a.copias), os.path.realpath(a.destino)
-    volumen = raiz_sd if os.path.ismount(raiz_sd) else origen
+    de_la_sd = origenes + ([raiz_sd] if os.path.ismount(raiz_sd) or not a.origen else [])
     for d in (copias, destino):                          # nunca escribir en la tarjeta
-        if os.path.commonpath([d, volumen]) == volumen or os.path.commonpath([d, origen]) == origen:
+        if any(os.path.commonpath([d, x]) == x for x in de_la_sd):
             print(f'{d} está dentro de la SD: no se escribe en la tarjeta.')
             return 2
 
@@ -254,24 +349,25 @@ def main(argv=None):
         os.close(cerrojo)
         return 2
     try:
-        return importar(a, verticales, origen, batch, copias, destino)
+        return importar(a, verticales, origenes, batch, copias, destino)
     finally:
         os.close(cerrojo)
 
 
-def importar(a, verticales, origen, batch, copias, destino):
+def importar(a, verticales, origenes, batch, copias, destino):
     # ---- qué hay en la SD
     entradas = []                                        # (ruta, nombre, tipo)
-    for n in sorted(os.listdir(origen)):
-        if n.startswith('.') or not RE_FOTO.fullmatch(n):
-            continue
-        entradas.append((os.path.join(origen, n), n, 'RAW' if n.upper().endswith('.RAW') else 'JPG'))
+    for origen in origenes:
+        for n in sorted(os.listdir(origen)):
+            if n.startswith('.') or not RE_FOTO.fullmatch(n):
+                continue
+            entradas.append((os.path.join(origen, n), n, 'RAW' if n.upper().endswith('.RAW') else 'JPG'))
     if os.path.isdir(batch):
         for n in sorted(os.listdir(batch)):
             if not n.startswith('.') and n.upper().endswith('.LOG'):
                 entradas.append((os.path.join(batch, n), n, 'LOG'))
     cuenta = {t: sum(1 for e in entradas if e[2] == t) for t in ('RAW', 'JPG', 'LOG')}
-    print(f"SD: {a.origen}: {cuenta['RAW']} RAW, {cuenta['JPG']} JPG, {cuenta['LOG']} LOG", flush=True)
+    print(f"SD: {a.origen or ', '.join(origenes)}: {cuenta['RAW']} RAW, {cuenta['JPG']} JPG, {cuenta['LOG']} LOG", flush=True)
 
     # ---- qué es nuevo
     ruta_indice = os.path.join(copias, 'importados.json')
@@ -279,46 +375,67 @@ def importar(a, verticales, origen, batch, copias, destino):
         indice = json.load(open(ruta_indice))
     except Exception:
         indice = {}
-    for d in sorted(os.listdir(copias)):
-        if os.path.exists(os.path.join(copias, d, POR_CONVERTIR)):
-            completar_sums(os.path.join(copias, d))
+    a_medias = [d for d in sorted(os.listdir(copias)) if os.path.exists(os.path.join(copias, d, POR_CONVERTIR))]
+    for d in a_medias:
+        for n in os.listdir(os.path.join(copias, d)):    # la copia que se cortó: se hace otra vez desde el principio
+            if n.endswith('.parcial'):
+                os.remove(os.path.join(copias, d, n))
+        completar_sums(os.path.join(copias, d))
     conocidos = hashes_conocidos(copias)
     nuevos, ya, errores = [], 0, []
+    raws = {}                                            # (carpeta de la SD, disparo) → SHA-256 de su RAW
     for ruta, nombre, tipo in entradas:
         st = os.stat(ruta)
         clave = f'{nombre}|{st.st_size}|{st.st_mtime_ns}'
-        if tipo != 'LOG' and clave in indice and indice[clave] in conocidos:
-            ya += 1
-            continue
+        visto = tipo != 'LOG' and clave in indice and indice[clave] in conocidos
         try:
-            sha = sha_archivo(ruta)
+            sha = indice[clave] if visto else sha_archivo(ruta)
         except OSError as e:
             errores.append(f'{nombre}: no se pudo leer de la SD ({e})')
             continue
+        if tipo == 'RAW' and nombre[3].upper() == 'O':
+            raws[os.path.dirname(ruta), nombre[:3] + nombre[4:8]] = sha
         if sha in conocidos:
             ya += 1
             indice[clave] = sha
             continue
         nuevos.append((ruta, nombre, tipo, sha, clave))
 
-    # ---- carpeta del día: si un nombre ya existe allí con otro contenido, se usa <fecha>_2, _3…
-    def carpeta_libre():
+    # ---- a qué carpeta va cada uno. A la del día, junto con lo demás de su carpeta de la SD; si un nombre ya existe
+    # allí con otro contenido, a <fecha>_2, _3… Pero lo que falta de un disparo cuyo RAW quedó en una carpeta a medias
+    # (la copia se cortó entre el RAW y su JPG) va con él: separados, el DNG sale sin JPG.
+    def con_su_raw(ruta, nombre, tipo):
+        d = conocidos.get(raws.get((os.path.dirname(ruta), nombre[:3] + nombre[4:8]))) if tipo != 'LOG' else None
+        return d if d in a_medias and not os.path.exists(os.path.join(copias, d, nombre)) else None
+
+    def carpeta_libre(archivos):
         k = 1
         while True:
             c = os.path.join(copias, a.fecha if k == 1 else f'{a.fecha}_{k}')
             sums = leer_sums(c)
-            if not any(os.path.exists(os.path.join(c, n)) and sums.get(n) != sha for _, n, t, sha, _ in nuevos if t != 'LOG'):
+            if not any(os.path.exists(os.path.join(c, n)) and sums.get(n) != sha for _, n, t, sha, _ in archivos if t != 'LOG'):
                 return c
             k += 1
-    carpeta = carpeta_libre()
-    sufijo = os.path.basename(carpeta)
-    copiados, total_bytes = [], 0
+    tandas = {}                                          # carpeta a medias o carpeta de la SD → archivos
+    for x in nuevos:
+        d = con_su_raw(*x[:3])
+        de = ('a medias', d) if d else ('SD', os.path.dirname(x[0]) if x[2] != 'LOG' else None)
+        tandas.setdefault(de, []).append(x)
+    logs = tandas.pop(('SD', None), [])                  # los .LOG, con las fotos de la última carpeta de la SD
+    del_dia = [k for k in tandas if k[0] == 'SD']
+    if logs:
+        tandas.setdefault(del_dia[-1] if del_dia else ('SD', None), []).extend(logs)
+    copiados, total_bytes, usadas = [], 0, []
     if nuevos:
         print(f'Copiando {len(nuevos)} archivos nuevos y verificando cada copia…', flush=True)
+    for (cual, d), archivos in tandas.items():
+        carpeta = os.path.join(copias, d) if cual == 'a medias' else carpeta_libre(archivos)
+        sufijo = os.path.basename(carpeta)
+        usadas.append(carpeta)
         os.makedirs(carpeta, exist_ok=True)
         open(os.path.join(carpeta, POR_CONVERTIR), 'w').close()
         sums = leer_sums(carpeta)
-        for ruta, nombre, tipo, sha, clave in nuevos:
+        for ruta, nombre, tipo, sha, clave in archivos:
             final = nombre
             if tipo == 'LOG' and os.path.exists(os.path.join(carpeta, nombre)):
                 # el mismo script deja un log nuevo en cada sesión: se guardan los dos
@@ -345,21 +462,21 @@ def importar(a, verticales, origen, batch, copias, destino):
             total_bytes += os.path.getsize(os.path.join(carpeta, final))
             escribir_sums(carpeta, sums)
     escribir_entero(ruta_indice, json.dumps(indice, indent=0, sort_keys=True))
-    print(f"Copiados {len(copiados)} archivos ({total_bytes / 1e6:.1f} MB) a {carpeta}, verificados con SHA-256; "
+    print(f"Copiados {len(copiados)} archivos ({total_bytes / 1e6:.1f} MB) a {', '.join(dict.fromkeys(usadas))}, verificados con SHA-256; "
           f"{ya} ya estaban importados." if copiados else f'Nada nuevo que copiar; {ya} archivos ya estaban importados.')
 
     # ---- DNG: cada RAW que aún no lo tiene, en las carpetas que dejó a medias una importación cortada y en la del día
-    pendientes = [d for d in sorted(os.listdir(copias)) if d != sufijo and os.path.exists(os.path.join(copias, d, POR_CONVERTIR))]
+    dias = [os.path.basename(c) for c in dict.fromkeys(usadas)] or [a.fecha]
+    pendientes = [d for d in sorted(os.listdir(copias)) if d not in dias and os.path.exists(os.path.join(copias, d, POR_CONVERTIR))]
     if pendientes:
         print(f"Retomando lo que quedó sin convertir: {', '.join(pendientes)}")
     total, notas, abrir = 0, {}, None
-    for d in pendientes + [sufijo]:
-        salida = os.path.join(destino, d)
-        hechos, notas_d = convertir_dia(os.path.join(copias, d), salida, a, verticales, errores)
+    for d in pendientes + dias:
+        hechos, notas_d = convertir_dia(os.path.join(copias, d), os.path.join(destino, d), a, verticales, errores)
         notas.update(notas_d)
-        if hechos:
-            total, abrir = total + hechos, salida
-            print(f'DNG nuevos: {hechos} en {salida}')
+        for salida, n in hechos.items():
+            total, abrir = total + n, salida
+            print(f'DNG nuevos: {n} en {salida}')
     if not total:
         print('DNG nuevos: 0')
     dudosas = orientacion.dudosas(notas)
@@ -376,47 +493,88 @@ def importar(a, verticales, origen, batch, copias, destino):
 
 
 def convertir_dia(carpeta, salida, a, verticales, errores):
-    """Hace los DNG que falten de una carpeta de copias, con su JPG al lado, y escribe una línea por cada uno. Suma
-    sus fallos a `errores` y quita la marca .por_convertir, salvo que alguno sea pasajero (disco lleno, permisos).
-    Devuelve (hechos, notas)."""
-    hechos, notas, pasajeros = 0, {}, 0
+    """Hace los DNG que falten de una carpeta de copias, con su JPG al lado, y escribe una línea por cada uno. Van a
+    `salida`, o a <salida>_2, _3… los que encuentran ahí el DNG de otra foto con su número (`lugar_para`). Suma sus
+    fallos a `errores` y quita la marca .por_convertir, salvo que alguno sea pasajero (disco lleno, permisos).
+    Devuelve ({carpeta de salida: DNG hechos}, notas)."""
+    hechos, notas, pasajeros = {}, {}, 0
     if not os.path.isdir(carpeta):
         return hechos, notas
-    limpiar_parciales(salida)
-    ruta_resumen = os.path.join(salida, 'resumen.json')
-    try:
-        resumen = {x['raw']: x for x in json.load(open(ruta_resumen))}
-    except Exception:
-        resumen = {}
+    destino, dia = os.path.split(salida)
     nombres = [n for n in sorted(os.listdir(carpeta)) if RE_FOTO.fullmatch(n)]
     if nombres:
         os.makedirs(salida, exist_ok=True)
+    resumenes = {}                                         # carpeta de salida → su resumen.json, {RAW: entrada}
+
+    def resumen(c):
+        if c not in resumenes:
+            limpiar_parciales(c)
+            try:
+                resumenes[c] = {x['raw']: x for x in json.load(open(os.path.join(c, 'resumen.json')))}
+            except Exception:
+                resumenes[c] = {}
+        return resumenes[c]
+    resumen(salida)
+
+    def apuntar(dng, n, **datos):
+        c = os.path.dirname(dng)
+        resumen(c)[n] = dict(raw=n, **datos, **({} if c == salida else dict(copia=dia)))   # el RAW es de otra carpeta de copias
+
+    def anotar(dng, base, nota):                           # ya, y no al final: si esto se corta, la duda no se pierde
+        notas[base] = nota
+        orientacion.anotar(os.path.dirname(dng), {base: nota})
 
     def giro_de(num):
         return 'izq' if int(num) in verticales else a.rotar
     # Los RAW sin DNG se convierten en otros procesos; el resto del trabajo (nombres, notas, JPG) va aquí, en orden.
-    por_hacer = []                                         # (nombre, [campos], temporal, giro)
+    por_hacer, cortados, lugar = [], {}, {}                # por_hacer: (nombre, [campos], temporal, giro); lugar: foto → su DNG
     for n in nombres:
         pre, letra, num, ext = RE_FOTO.fullmatch(n).groups()
-        dng = os.path.join(salida, f'{pre}_{num}.DNG')
-        if letra.upper() != 'O' or ext.upper() != 'RAW' or os.path.exists(dng):
+        if letra.upper() != 'O' or ext.upper() != 'RAW':
             continue                                       # el campo 'b' acompaña a su 'O'
-        campos = [os.path.join(carpeta, x) for x in (n, f'{pre}b{num}.{ext}')]
-        por_hacer.append((n, [c for c in campos if os.path.exists(c)], parcial(dng), giro_de(num)))
+        base = f'{pre}_{num}'
+        campos = [c for c in (os.path.join(carpeta, x) for x in (n, f'{pre}b{num}.{ext}')) if os.path.exists(c)]
+        for dng in lugares(destino, dia, base):            # los que esta carpeta de copias ya tiene hechos, sin releerlos
+            e = resumen(os.path.dirname(dng)).get(n, {}) if os.path.exists(dng) else None
+            if e is None or (e.get('estado') in ('ok', 'ya existía') and e.get('copia', os.path.basename(os.path.dirname(dng))) == dia):
+                break
+        if e is None:                                      # falta, o lo que hay con ese nombre lo puso otro programa
+            try:
+                exigir_entero(campos)
+                dng, hecho = lugar_para(destino, dia, base, campos)
+                if hecho:
+                    apuntar(dng, n, estado='ya existía')
+                else:
+                    os.makedirs(os.path.dirname(dng), exist_ok=True)
+                    por_hacer.append((n, campos, parcial(dng), giro_de(num)))
+            except ValueError as ex:
+                cortados[n] = ex
+        lugar[base] = dng
     if por_hacer:
         print(f'Convirtiendo {len(por_hacer)} RAW a DNG…', flush=True)
+
+    def jpg_por_copiar(n):
+        """Dónde va el JPG `n`, si hay que ponerlo: al lado del DNG. Uno de 0 bytes (cuelgue) no se lleva."""
+        base = n[:3] + '_' + n[4:8]
+        jpg = lugar.get(base, os.path.join(salida, base + '.DNG'))[:-4] + '.JPG'
+        return jpg if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg) else None
+    # Los JPG sin RAW se miran juntos: cada arranque de Vision carga sus modelos otra vez.
+    sueltos = [os.path.join(carpeta, n) for n in nombres if n.upper().endswith('.JPG') and giro_de(n[4:8]) == 'auto'
+               and n[:3] + '_' + n[4:8] not in lugar and jpg_por_copiar(n) and not os.path.exists(jpg_por_copiar(n)[:-4] + '.DNG')]
+    decididos = orientacion.decidir_jpgs(sueltos, progreso=lambda i, de: print(f'Mirando la orientación de los JPG sin RAW: {i} de {de}…', flush=True))
+
     grupo = grupo_de_procesos(min(2, len(por_hacer))) if por_hacer else None
     try:
-        trabajos = {n: grupo.submit(m531raw.convertir, campos, tmp, balance=a.balance, rotar=giro).result
+        trabajos = {n: (grupo.submit(m531raw.convertir, campos, tmp, balance=a.balance, rotar=giro).result, campos, tmp)
                     for n, campos, tmp, giro in por_hacer}
         for n in nombres:
             pre, _, num, ext = RE_FOTO.fullmatch(n).groups()
             base = f'{pre}_{num}'
             giro_n = giro_de(num)
-            jpg_copia, dng = os.path.join(salida, base + '.JPG'), os.path.join(salida, base + '.DNG')
+            dng = lugar.get(base, os.path.join(salida, base + '.DNG'))
+            jpg_copia = dng[:-4] + '.JPG'
             if ext.upper() == 'JPG':
-                # el JPG va al lado del DNG, con la misma orientación; uno de 0 bytes (cuelgue) no se lleva
-                if os.path.getsize(os.path.join(carpeta, n)) > 10_000 and not os.path.exists(jpg_copia):
+                if jpg_por_copiar(n):                          # con la misma orientación que su DNG
                     if giro_n != 'auto':
                         def orientar(ruta):
                             m531raw.orientar(ruta, m531raw.giro_jpg(ruta) if giro_n == 'camara' else m531raw.GIROS[giro_n])
@@ -428,51 +586,53 @@ def convertir_dia(carpeta, salida, a, verticales, errores):
                             m531raw.orientar(ruta, giro)
                     else:
                         def orientar(ruta):                    # sin RAW, o con uno que no se pudo convertir
-                            orientar_jpg_suelto(ruta, notas, base)
+                            anotar(dng, base, orientar_jpg_suelto(ruta, decididos.get(os.path.join(carpeta, n))))
                     try:
+                        os.makedirs(os.path.dirname(dng), exist_ok=True)
                         poner_jpg(os.path.join(carpeta, n), jpg_copia, orientar)
                     except Exception as e:
                         errores.append(f'{n}: no se pudo dejar junto al DNG ({e})')
                         pasajeros += isinstance(e, OSError)
                 continue
-            if n not in trabajos:
+            if n not in trabajos and n not in cortados:
                 continue
             jpg = m531raw._jpg_hermano(os.path.join(carpeta, n))
             con_jpg = bool(jpg and os.path.getsize(jpg) > 10_000)
             try:
-                info = trabajos[n]()
-                if os.path.exists(dng):                       # lo puso el agente mientras tanto, y quizá ya se giró a mano
-                    os.remove(parcial(dng))
+                if n in cortados:
+                    raise cortados[n]
+                resultado, campos, tmp = trabajos[n]
+                info = resultado()
+                dng, puesto = poner_dng(tmp, destino, dia, base, campos)
+                lugar[base], jpg_copia = dng, dng[:-4] + '.JPG'
+                if not puesto:                                # lo puso el agente mientras tanto, y quizá ya se giró a mano
+                    apuntar(dng, n, estado='ya existía')
                     continue
-                os.replace(parcial(dng), dng)
             except (SystemExit, Exception) as e:              # un RAW ilegible no detiene a los demás
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(parcial(dng))
                 errores.append(f'{n}: no se pudo convertir ({e})')
                 pasajeros += isinstance(e, (OSError, MemoryError, cf.BrokenExecutor))
-                resumen[n] = dict(raw=n, estado='error', error=str(e)[-300:])
+                resumen(salida)[n] = dict(raw=n, estado='error', error=str(e)[-300:])
                 if giro_n == 'auto' and os.path.exists(jpg_copia) and base not in notas:
-                    orientar_jpg_suelto(jpg_copia, notas, base)    # sin DNG, el JPG se decide solo
+                    anotar(dng, base, orientar_jpg_suelto(jpg_copia))    # sin DNG, el JPG se decide solo
                 continue
-            hechos += 1
+            hechos[os.path.dirname(dng)] = hechos.get(os.path.dirname(dng), 0) + 1
             if os.path.exists(jpg_copia):
                 m531raw.orientar(jpg_copia, info['giro'])          # el JPG, igual que su DNG
             auto = info.get('orientacion_auto')
-            notas[base] = auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}')
-            orientacion.anotar(salida, {base: notas[base]})        # ya: si esto se corta, la duda no se pierde
+            anotar(dng, base, auto or dict(giro=info['giro'], segura=True, manual=True, motivo=f'--rotar {giro_n}'))
             duda = bool(auto) and not auto['segura']
-            resumen[n] = dict(raw=n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
-                              blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg)
-            if auto:
-                resumen[n]['orientacion'] = auto
+            apuntar(dng, n, estado='ok', formato=descripcion(info), balance=info['balance'], neutro=info['neutro'],
+                    blanco=info['blanco'], giro=NOMBRES_GIRO[info['giro']], jpg=con_jpg, **(dict(orientacion=auto) if auto else {}))
             print(f"  {num}  {descripcion(info):<31} balance {info['balance']:<13} "
                   f"{orientacion.NOMBRE_GIRO[info['giro']]:<19}{'¿? ' if duda else '   '}{'con JPG' if con_jpg else 'sin JPG'}", flush=True)
     finally:
         if grupo:
             grupo.shutdown(cancel_futures=True)
-    if resumen:
-        escribir_entero(ruta_resumen, json.dumps(sorted(resumen.values(), key=lambda x: x['raw']), indent=1, ensure_ascii=False))
-    orientacion.anotar(salida, notas)
+    for c, r in resumenes.items():
+        if r:
+            escribir_entero(os.path.join(c, 'resumen.json'), json.dumps(sorted(r.values(), key=lambda x: x['raw']), indent=1, ensure_ascii=False))
     if not pasajeros:
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(carpeta, POR_CONVERTIR))
