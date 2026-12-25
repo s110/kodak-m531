@@ -100,6 +100,12 @@ def vista_previa(img, cfa, negro, blanco, neutro):
 def giro_del_jpg(ruta_jpg, vista):
     """Cuartos de vuelta a la izquierda que la cámara aplicó a los píxeles del JPG, medidos contra la vista
     previa del RAW; None si el JPG no se parece al RAW en ninguna posición (dañado, de otra foto, ilegible)."""
+    return parecido_del_jpg(ruta_jpg, vista)[1]
+
+
+def parecido_del_jpg(ruta_jpg, vista):
+    """(correlación con la vista previa del RAW en la mejor posición, giro de esa posición); giro None si no llega
+    a JPG_SANO."""
     try:
         from PIL import Image
         im = Image.open(ruta_jpg)
@@ -109,7 +115,7 @@ def giro_del_jpg(ruta_jpg, vista):
         j = np.asarray(j.resize((66, 88) if vertical else (88, 66)), np.float32)
         r = np.asarray(Image.fromarray(vista).convert('L').resize((88, 66)), np.float32)
     except Exception:
-        return None
+        return 0.0, None
     mejor = (JPG_SANO, None)
     for k in range(4):
         rr = np.rot90(r, k)
@@ -118,7 +124,7 @@ def giro_del_jpg(ruta_jpg, vista):
         c = float(np.corrcoef(rr.ravel(), j.ravel())[0, 1])
         if c > mejor[0]:
             mejor = (c, k)
-    return mejor[1]
+    return mejor
 
 
 def leer_dng(ruta):
@@ -303,11 +309,12 @@ def decidir(lecturas, modelo, respaldo=0):
     lecturas = [(señal del ayudante, base)], una por imagen mirada de la misma foto; base = cuartos a la
     izquierda que esa imagen ya lleva respecto del cuadro de referencia (0 para la vista del RAW; el giro
     medido de la cámara para su JPG). Devuelve {giro, segura, motivo, p, caras, texto} con el giro
-    respecto de la referencia. `respaldo` es el giro que se usa cuando no hay nada que mirar."""
+    respecto de la referencia. `respaldo` es el giro que se usa cuando no hay nada que mirar; esas decisiones
+    llevan además `a_ciegas`: sirven para una foto nueva, no para cambiar una que ya tiene su giro."""
     lecturas = [(s, b) for s, b in lecturas if s]
     if not lecturas:
         return dict(giro=respaldo, segura=False, motivo='sin Vision: no se pudo mirar la foto', p=None, caras=None,
-                    texto=None)
+                    texto=None, a_ciegas=True)
     n = len(lecturas)
     caras = _resumen([v for s, b in lecturas for v in _votos(s, 'caras', b)], n)
     texto = _resumen([v for s, b in lecturas for v in _votos(s, 'texto', b)], n)
@@ -324,7 +331,7 @@ def decidir(lecturas, modelo, respaldo=0):
         if caras or texto_claro or animal_claro:
             g = (caras or (texto if texto_claro else animales))['giro']
             return dict(out, giro=g, segura=False, p=None, motivo='indicios débiles y sin clasificador de escena')
-        return dict(out, giro=respaldo, segura=False, p=None, motivo='sin caras y sin clasificador de escena')
+        return dict(out, giro=respaldo, segura=False, p=None, motivo='sin caras y sin clasificador de escena', a_ciegas=True)
     q = np.exp(np.mean([np.log(p + 1e-9) for p in ps], axis=0))
     q /= q.sum()
     g, pg = int(q.argmax()), float(q.max())
@@ -347,6 +354,11 @@ def decidir(lecturas, modelo, respaldo=0):
     return dict(out, giro=g, segura=False, motivo=f'escena poco clara (p = {pg:.2f})')
 
 
+def _sumar_texto(vista, con_texto):
+    for p, q in zip(vista['posiciones'], con_texto['posiciones']) if vista and con_texto else []:
+        p['texto'] = q['texto']
+
+
 def mirar_y_decidir(rutas, bases, modelo):
     """decidir() sobre unas imágenes. Leer el texto es más de la mitad del tiempo de Vision y `decidir` sólo lo usa
     cuando la escena y las caras no bastan, así que se lee nada más que para lo que saldría dudoso."""
@@ -355,8 +367,7 @@ def mirar_y_decidir(rutas, bases, modelo):
     if d['segura'] or not any(vistas):
         return d
     for v, t in zip(vistas, senales(rutas, huella=False, texto='solo')):
-        for p, q in zip(v['posiciones'], t['posiciones']) if v and t else []:
-            p['texto'] = q['texto']
+        _sumar_texto(v, t)
     return decidir(list(zip(vistas, bases)), modelo)
 
 
@@ -366,7 +377,7 @@ def decidir_raw(img, cfa, negro, blanco, neutro, ruta_jpg=None, modelo=None):
     modelo = modelo if modelo is not None else cargar_modelo()
     if not ayudante():
         return dict(giro=0, segura=False, motivo='sin Vision: apaisada como el sensor', p=None, caras=None, texto=None,
-                    miradas=[])
+                    miradas=[], a_ciegas=True)
     vista = vista_previa(img, cfa, negro, blanco, neutro)
     with tempfile.TemporaryDirectory(prefix='m531_orienta_') as tmp:
         from PIL import Image
@@ -399,14 +410,35 @@ def decidir_jpg(ruta_jpg, modelo=None):
     """Orientación de un JPG suelto (sin RAW). El giro es respecto de sus píxeles tal como están guardados.
     Si es de cuando el sensor funcionaba se deja como lo guardó la cámara, y sólo se marca la duda si el
     contenido dice claramente otra cosa."""
+    return decidir_jpgs([ruta_jpg], modelo)[ruta_jpg]
+
+
+def decidir_jpgs(rutas, modelo=None, progreso=None, lote=24):
+    """{ruta: decisión} de unos JPG sueltos, cada uno por su cuenta. Se miran por lotes porque cada arranque del
+    ayudante carga otra vez los modelos de Vision; el texto se lee, también junto, sólo de los que saldrían dudosos."""
     modelo = modelo if modelo is not None else cargar_modelo()
-    d = mirar_y_decidir([ruta_jpg], [0], modelo)
-    d['miradas'] = ['jpg'] if d.get('p') or d.get('caras') else []
-    if sensor_de_fiar(ruta_jpg):
-        contradice = d['segura'] and d['giro'] != 0
-        return dict(d, giro=0, segura=not contradice, contenido=d['giro'],
-                    motivo='como la guardó la cámara' + (' (el contenido dice otra cosa: ' + d['motivo'] + ')' if contradice else ''))
-    return d
+    out = {}
+    for i in range(0, len(rutas), lote):
+        parte = rutas[i:i + lote]
+        if progreso:
+            progreso(i, len(rutas))
+        vistas = senales(parte, texto='no')
+        if len(parte) > 1:                               # si uno tumbó al ayudante, los demás no lo pagan
+            vistas = [v or senales([r], texto='no')[0] for r, v in zip(parte, vistas)]
+        ds = [decidir([(v, 0)], modelo) for v in vistas]
+        dudosos = [k for k, d in enumerate(ds) if vistas[k] and not d['segura']]
+        for k, t in zip(dudosos, senales([parte[k] for k in dudosos], huella=False, texto='solo')):
+            _sumar_texto(vistas[k], t)
+            ds[k] = decidir([(vistas[k], 0)], modelo)
+        for r, d in zip(parte, ds):
+            d['miradas'] = ['jpg'] if d.get('p') or d.get('caras') else []
+            if sensor_de_fiar(r):
+                contradice = d['segura'] and d['giro'] != 0
+                d.pop('a_ciegas', None)                  # lo que dijo la cámara basta
+                d = dict(d, giro=0, segura=not contradice, contenido=d['giro'],
+                         motivo='como la guardó la cámara' + (' (el contenido dice otra cosa: ' + d['motivo'] + ')' if contradice else ''))
+            out[r] = d
+    return out
 
 
 def decidir_archivo(ruta):
@@ -505,17 +537,28 @@ NOMBRE_GIRO = {0: 'apaisada', 1: 'vertical (izq)', 2: 'cabeza abajo (180)', 3: '
 
 def plan_carpeta(carpeta, todas=False, progreso=None):
     """Qué habría que cambiar en una carpeta de salida. Lista de dicts, uno por foto:
-    {nombre, tipo: 'dng'|'jpg', accion: 'girar'|'igual'|'respetada'|'error', de, a, segura, motivo, archivos}.
-    `de` y `a` son etiquetas Orientation del archivo principal (el DNG, o el JPG suelto)."""
+    {nombre, tipo: 'dng'|'jpg', accion: 'girar'|'igual'|'respetada'|'sin decidir'|'error', de, a, segura, motivo,
+    archivos, nota: la que tenía en el registro}. `de` y `a` son etiquetas Orientation del archivo principal (el DNG,
+    o el JPG suelto). 'sin decidir': no se pudo mirar la foto, y se queda como está."""
     reg = leer_registro(carpeta)
     nombres = sorted(os.listdir(carpeta))
     dngs = {n[:-4]: n for n in nombres if n.lower().endswith('.dng') and not n.startswith('.')}
     jpgs = {n[:-4]: n for n in nombres if n.lower().endswith('.jpg') and not n.startswith('.')}
+    def a_mano(base):
+        return reg.get(base, {}).get('manual') and not todas
+
+    def jpg_sin_etiqueta(ruta):
+        try:
+            return leer_etiqueta(ruta) is None
+        except (OSError, struct.error):
+            return True
     plan = []
+    sueltos = [os.path.join(carpeta, jpgs[b]) for b in sorted(set(jpgs) - set(dngs)) if not a_mano(b)]
+    decididos = decidir_jpgs([r for r in sueltos if not jpg_sin_etiqueta(r)])
     for i, base in enumerate(sorted(set(dngs) | set(jpgs))):
         if progreso:
             progreso(i, len(set(dngs) | set(jpgs)), base)
-        e = dict(nombre=base, tipo='dng' if base in dngs else 'jpg')
+        e = dict(nombre=base, tipo='dng' if base in dngs else 'jpg', nota=reg.get(base))
         try:
             if base in dngs:
                 dng = os.path.join(carpeta, dngs[base])
@@ -523,7 +566,7 @@ def plan_carpeta(carpeta, todas=False, progreso=None):
                 actual = leer_etiqueta(dng)
                 e['de'] = actual
                 e['archivos'] = [dngs[base]] + ([jpgs[base]] if jpg else [])
-                if reg.get(base, {}).get('manual') or (actual != 1 and not todas and base not in reg):
+                if a_mano(base) or (actual != 1 and not todas and base not in reg):
                     # la conversión vieja dejaba todo apaisado (etiqueta 1): otra etiqueta la puso alguien
                     e.update(accion='respetada', a=actual, segura=True, motivo='girada a mano: no se toca')
                     plan.append(e)
@@ -543,14 +586,17 @@ def plan_carpeta(carpeta, todas=False, progreso=None):
                     e.update(accion='error', a=None, segura=False, motivo='el JPG no trae etiqueta de orientación')
                     plan.append(e)
                     continue
-                if reg.get(base, {}).get('manual'):
+                if a_mano(base):
                     e.update(accion='respetada', a=actual, segura=True, motivo='girada a mano: no se toca')
                     plan.append(e)
                     continue
-                d = decidir_jpg(jpg)
+                d = decididos[jpg]
                 e.update(a=m531raw._ETIQUETA_GIRO[d['giro']], giro=d['giro'], decision=resumen_decision(d))
                 e['accion'] = 'girar' if e['a'] != actual else 'igual'
             e.update(segura=d['segura'], motivo=d['motivo'])
+            if d.get('a_ciegas'):                        # su giro sería el de respaldo: el que tiene vale más
+                e.update(accion='sin decidir', a=actual)
+                del e['decision']
         except Exception as ex:                          # un archivo ilegible no detiene a los demás
             e.update(accion='error', a=None, segura=False, motivo=f'{ex.__class__.__name__}: {ex}')
         plan.append(e)
@@ -568,7 +614,7 @@ def aplicar_plan(carpeta, plan):
             sigue = leer_etiqueta(os.path.join(carpeta, e['archivos'][0])) == e['de']
         except (OSError, struct.error):
             sigue = False
-        if not sigue or reg.get(e['nombre'], {}).get('manual'):
+        if not sigue or reg.get(e['nombre']) != e['nota']:
             print(f"  {e['nombre']}: cambió mientras se decidía, no se tocó", file=sys.stderr)
             continue
         if 'decision' in e:
@@ -603,7 +649,7 @@ def arreglar(carpetas, aplicar=False, todas=False, informe=None, silencio=False)
         lista += [os.path.join(c, s) for s in sorted(os.listdir(c))
                   if os.path.isdir(os.path.join(c, s)) and not s.startswith('.')
                   and any(n.lower().endswith(('.dng', '.jpg')) for n in os.listdir(os.path.join(c, s)))]
-    total = dict(fotos=0, girar=0, igual=0, respetada=0, error=0, dudosas=0)
+    total = {'fotos': 0, 'girar': 0, 'igual': 0, 'respetada': 0, 'sin decidir': 0, 'error': 0, 'dudosas': 0}
     salida = dict(aplicado=bool(aplicar), carpetas={})
     for c in lista:
         decir(f'{c}')
@@ -620,14 +666,15 @@ def arreglar(carpetas, aplicar=False, todas=False, informe=None, silencio=False)
                       + ('' if e['de'] != e['a'] else '  (sólo el JPG)'))
             elif e['accion'] == 'error':
                 decir(f"  {e['nombre']}  ERROR: {e['motivo']}")
-            elif duda:
-                decir(f"  {e['nombre']}  queda como está, DUDOSA  [{e['motivo']}]")
+            elif duda or e['accion'] == 'sin decidir':
+                decir(f"  {e['nombre']}  queda como está, {'DUDOSA' if duda else 'SIN DECIDIR'}  [{e['motivo']}]")
         if aplicar:
             aplicar_plan(c, plan)
         salida['carpetas'][c] = plan
     salida['total'] = total
     decir(f"{total['fotos']} fotos: {total['girar']} {'giradas' if aplicar else 'por girar'}, {total['igual']} ya estaban bien, "
-          f"{total['respetada']} giradas a mano que no se tocan, {total['error']} con error; {total['dudosas']} dudosas")
+          f"{total['respetada']} giradas a mano que no se tocan, {total['error']} con error; {total['dudosas']} dudosas"
+          + (f"; {total['sin decidir']} sin decidir, que se quedan como están" if total['sin decidir'] else ''))
     if not aplicar:
         decir('simulacro: no se escribió nada. Repetir con --aplicar para cambiar las etiquetas.')
     if informe:
@@ -721,6 +768,9 @@ def main(argv=None):
         return 0
     if not ayudante():
         print('aviso: sin Vision (macOS con swiftc) no se puede decidir por el contenido', file=sys.stderr)
+        if a.accion == 'arreglar' and a.aplicar:
+            print('no se cambió nada', file=sys.stderr)
+            return 2
     if a.accion == 'mirar':
         for r in a.archivos:
             d, marco = decidir_archivo(r)
@@ -730,8 +780,8 @@ def main(argv=None):
     for c in a.carpetas:
         if not os.path.isdir(c):
             sys.exit(f'{c}: no es una carpeta')
-    arreglar(a.carpetas, aplicar=a.aplicar, todas=a.todas, informe=a.informe)
-    return 0
+    total = arreglar(a.carpetas, aplicar=a.aplicar, todas=a.todas, informe=a.informe)['total']
+    return 1 if total['sin decidir'] else 0
 
 
 if __name__ == '__main__':

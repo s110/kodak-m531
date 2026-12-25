@@ -53,6 +53,9 @@ queda es el contenido de la foto. La decisión se toma con dos lecturas independ
 30. Carpeta con JPG sueltos de fábrica (la importación vieja les puso etiqueta 6 a 175 verticales
     que estaban bien): no restaurarlos, o "arreglarlos" hacia otro lado.
 31. Un DNG ilegible o a medias detiene a los demás.
+35. Sin Vision, o con un ayudante que falla, `--aplicar` escribe el giro de respaldo (apaisada) en fotos que
+    estaban bien.
+36. `--todas` no vuelve a decidir las giradas a mano, que es para lo que está.
 
 ## Entre conductos
 32. `./importar`, el conversor, el agente y `convertir_carpeta` deciden distinto para la misma foto.
@@ -75,7 +78,7 @@ queda es el contenido de la foto. La decisión se toma con dos lecturas independ
   tres procesos a la vez (22).
 - Arreglo: estado viejo fabricado en `work/` con fotos reales, simulacro contra aplicación, diferencia
   de bytes contra la copia de la cámara, fechas, giro a mano respetado, DNG roto, segunda pasada sin
-  cambios (26–31).
+  cambios (26–31), la carpeta ya buena sin Vision y con un ayudante que falla (35), y `--todas` (36).
 - Conductos: la misma foto por `m531raw.py`, `./importar`, `convertir_carpeta` y el agente (32).
 
 ## Lo que la prueba encontró en el código (2026-12-07)

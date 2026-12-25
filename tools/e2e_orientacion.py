@@ -568,6 +568,24 @@ def correr(tmp, modelo, usar_cache):
     orientacion.aplicar_plan(vieja, plan_v)
     chequear('F13 un giro a mano hecho mientras se decidía no se pisa (26)', bien57 != 3 and orientacion.leer_etiqueta(d57) == 3
              and orientacion.leer_registro(vieja)['100_2057'].get('manual') is True and '100_2057' in [e['nombre'] for e in plan_v if e['accion'] == 'girar'])
+    # la carpeta ya está bien y Vision deja de funcionar: no está, o está y falla
+    falla = os.path.join(tmp, 'ayudante_que_falla')
+    with open(falla, 'w') as f:
+        f.write('#!/bin/sh\nexit 3\n')
+    os.chmod(falla, 0o755)
+    h3, reg3 = huella_carpeta(vieja), orientacion.leer_registro(vieja)
+    codigos = [subprocess.run([PY, os.path.join(AQUI, 'orientacion.py'), 'arreglar', vieja, '--aplicar'], capture_output=True, text=True,
+                              env=dict(os.environ, M531_VISION=v)).returncode for v in ('no', falla)]
+    h4, reg4 = huella_carpeta(vieja), orientacion.leer_registro(vieja)
+    chequear('F14 sin Vision, o con un ayudante que falla, ninguna foto cambia, las notas de los RAW siguen y sale con error (35)',
+             codigos == [2, 1] and {n: v for n, v in h4.items() if n != orientacion.REGISTRO} == {n: v for n, v in h3.items() if n != orientacion.REGISTRO}
+             and all(reg4[k] == v for k, v in reg3.items() if k.startswith('100_')), str(codigos))
+    p = subprocess.run([PY, os.path.join(AQUI, 'orientacion.py'), 'arreglar', vieja, '--aplicar', '--todas'], capture_output=True, text=True)
+    reg = orientacion.leer_registro(vieja)
+    chequear('F15 --todas vuelve a decidir las dos giradas a mano, y quedan como la verdad (36)', p.returncode == 0 and all(
+        orientacion.leer_etiqueta(os.path.join(vieja, f'100_{n}.DNG')) == m531raw._ETIQUETA_GIRO[U['fotos'][n][0]]
+        and orientacion.leer_etiqueta(os.path.join(vieja, f'100_{n}.JPG')) == m531raw._ETIQUETA_GIRO[(U['fotos'][n][0] - 1) % 4]
+        and not reg[f'100_{n}'].get('manual') for n in ('2044', '2057')), str(p.stdout.strip().splitlines()[-1:]))
     REPORTE['arreglo'] = dict(simulacro={n: {k: e.get(k) for k in ('accion', 'de', 'a', 'segura', 'motivo')} for n, e in plan.items()}, salida=p.stdout[-600:])
 
     # ------------------------------------------------------------ G. los cuatro conductos
