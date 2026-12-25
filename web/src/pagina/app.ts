@@ -41,12 +41,15 @@ const tarjetas = new Map<string, Tarjeta>();
 let exportacion: Exportacion = { tipo: 'reposo' };
 let visor: Visor = { tipo: 'cerrado' };
 let arrastrando = false;
+/** Las fotos que ya salieron en una descarga o a una carpeta. Al girarla es otra FotoLista: hay que volver a guardarla. */
+const guardadas = new WeakSet<FotoLista>();
 
 // Hasta tres conversiones a la vez; cada una ocupa unos 150 MB mientras dura, así que en equipos con
 // poca memoria (o teléfonos) se queda en una o dos.
 const memoria = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
 const N_OBREROS = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1, memoria && memoria <= 4 ? 1 : 3));
 const cola = new Cola(() => new Worker(new URL('../obrero/obrero.js', import.meta.url), { type: 'module' }), N_OBREROS);
+cola.preparar();
 
 // ---------------------------------------------------------------- aviso
 const elAviso = $('#aviso');
@@ -114,7 +117,7 @@ function crearVista(t: Tarjeta): VistaTarjeta {
       if (actual) despachar(clave, { tipo: 'girada', sentido: accion, orientarJpg: camara(actual.disparo.camara).orientarJpg });
     } else if (accion === 'bajar') {
       const foto = fotoDe(tarjetas.get(clave));
-      if (foto) archivosDeFoto(foto).forEach(bajar);
+      if (foto) { archivosDeFoto(foto).forEach(bajar); anotarGuardadas([foto]); }
     }
   });
   const marco = $('.marco', el);
@@ -250,6 +253,13 @@ function pintarResumen(): void {
   bZip.disabled = bGuardar.disabled = !puedeExportar(r, exportacion);
   bZip.textContent = TEXTO_BOTON.zip[en === 'zip' ? 'ocupado' : 'reposo'];
   bGuardar.textContent = TEXTO_BOTON.carpeta[en === 'carpeta' ? 'ocupado' : 'reposo'];
+  // Recargar pierde el lote entero (no hay copia en ningún sitio): el navegador pregunta sólo si queda algo por guardar.
+  const falta = en !== null || [...tarjetas.values()].some(t => t.estado.tipo === 'lista' ? !guardadas.has(t.estado.foto) : t.estado.tipo !== 'error');
+  window.onbeforeunload = falta ? () => 'Hay fotos sin guardar' : null;
+}
+function anotarGuardadas(fotos: readonly FotoLista[]): void {
+  for (const f of fotos) guardadas.add(f);
+  pintarResumen();
 }
 
 // ---------------------------------------------------------------- visor (espacio: DNG / JPG; Esc: cerrar)
@@ -428,6 +438,7 @@ bZip.addEventListener('click', () => void exportar('zip', async fotos => {
     const nombre = `reveal_${hoy()}${grupos.length > 1 ? `_${i + 1}de${grupos.length}` : ''}.zip`;
     bajarBlob(new Blob(armarZip(g), { type: 'application/zip' }), nombre);
   });
+  anotarGuardadas(fotos);
   if (grupos.length > 1) aviso(`Son muchas fotos: salen ${grupos.length} archivos .zip`);
 }));
 
@@ -437,21 +448,43 @@ interface ConSelectorDeCarpeta {
 function tieneSelectorDeCarpeta(w: object): w is ConSelectorDeCarpeta {
   return 'showDirectoryPicker' in w;
 }
+/** Lo que devuelve `buscar` (getFileHandle, getDirectoryHandle…), o null si ese nombre no está en la carpeta. */
+async function siEsta<T>(buscar: Promise<T>): Promise<T | 'de otro tipo' | null> {
+  try {
+    return await buscar;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'NotFoundError') return null;
+    if (e instanceof DOMException && e.name === 'TypeMismatchError') return 'de otro tipo';    // una carpeta con nombre de archivo
+    throw e;
+  }
+}
+/** Carpeta nueva dentro de `dir`: reveal_<fecha>, reveal_<fecha>_2… */
+async function carpetaNueva(dir: FileSystemDirectoryHandle): Promise<FileSystemDirectoryHandle> {
+  for (let k = 1; ; k++) {
+    const nombre = `reveal_${hoy()}${k > 1 ? `_${k}` : ''}`;
+    if (!await siEsta(dir.getDirectoryHandle(nombre))) return dir.getDirectoryHandle(nombre, { create: true });
+  }
+}
 if (tieneSelectorDeCarpeta(window)) {
   const ventana = window;
   bGuardar.hidden = false;
   bGuardar.addEventListener('click', () => void exportar('carpeta', async fotos => {
-    const dir = await ventana.showDirectoryPicker({ mode: 'readwrite' });
-    let n = 0;
-    for (const f of fotos) {
-      for (const a of archivosDeFoto(f)) {
-        const w = await (await dir.getFileHandle(a.nombre, { create: true })).createWritable();
-        await w.write(blobDe(a.partes));
-        await w.close();
-        n++;
-      }
+    const elegida = await ventana.showDirectoryPicker({ mode: 'readwrite' });
+    const archivos = fotos.flatMap(f => archivosDeFoto(f));
+    // La cámara repite números: lo que ya está puede ser otra foto, o ésta con ajustes hechos en otro programa.
+    const ya: string[] = [];
+    for (const a of archivos) if (await siEsta(elegida.getFileHandle(a.nombre))) ya.push(a.nombre);
+    const reemplazar = ya.length > 0 && confirm(`En «${elegida.name}» ya ${ya.length === 1 ? 'está' : 'están'} ` +
+      `${ya.slice(0, 4).join(', ')}${ya.length > 4 ? ` y ${ya.length - 4} más` : ''}.\n\nAceptar: reemplazar lo que hay.\n` +
+      'Cancelar: no tocarlo y guardar todo en una carpeta nueva, ahí dentro.');
+    const dir = ya.length && !reemplazar ? await carpetaNueva(elegida) : elegida;
+    for (const a of archivos) {
+      const w = await (await dir.getFileHandle(a.nombre, { create: true })).createWritable();
+      await w.write(blobDe(a.partes));
+      await w.close();
     }
-    aviso(`${n} archivos guardados en «${dir.name}»`);
+    anotarGuardadas(fotos);
+    aviso(`${archivos.length} archivos guardados en «${dir === elegida ? '' : elegida.name + '/'}${dir.name}»`);
   }));
 }
 

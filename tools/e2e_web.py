@@ -39,6 +39,10 @@ Cómo puede fallar (escrito antes del código; las máquinas de estado están en
   21. Lo que se publica lleva rutas personales, fotos, node_modules o fuentes sin compilar.
   22. Sin ratón no se puede ampliar una foto; con el visor abierto, Tab e Intro llegan a la tarjeta de debajo y la
       giran; al cerrar se pierde el foco. Un clic en el rótulo «Balance» cambia el ajuste.
+  23. Un RAW a medio escribir (la cámara se apagó) se convierte igual, recortado y con los colores cambiados.
+  24. "Guardar en carpeta" pisa los DNG que ya estaban (de otra foto con el mismo número) sin preguntar.
+  25. Se va la red con la página cargada y no convierte nada; o el error le echa la culpa a la memoria.
+  26. Recargar o cerrar con fotos sin guardar las pierde sin avisar; o avisa aunque ya se hayan guardado.
 
 Cada comprobación es un comportamiento que puede fallar por su cuenta. Lo que sólo sirve para entender un
 fallo (etiquetas TIFF, píxeles, neutro, datos del análisis) va al reporte como diagnóstico, sin contar.
@@ -232,13 +236,14 @@ def preparar_casos(tmp):
     caso('dos_campos_O_y_B', {'101O1989.RAW': lambda dst: partir_campos(os.path.join(r10, '101O1989.RAW'), dst,
                                                                          dst.replace('O1989', 'B1989'), 4320)},
          camino=dict(layout='filas', packing='u8', ancho=4320, alto=3264, perfil_camara=False))
-    # tamaño que no es de ningún modo conocido (M4L sin sus dos últimas filas): todo se detecta de los datos
-    caso('tamano_desconocido', {'101O2029.RAW': cortado(d13('101O2029.RAW'), 21_150_720 - 2 * 6480)},
-         camino=dict(packing='p12_lsb', ancho=4320, alto=3262, perfil_camara=False))
-    caso('archivo_constante', {'101O0001.RAW': lambda dst: open(dst, 'wb').write(bytes(3_000_000))}, camino=dict(error='sin formato posible'))
-    rng = np.random.default_rng(531)
-    caso('ruido_sin_estructura', {'101O0002.RAW': lambda dst: open(dst, 'wb').write(rng.integers(0, 256, 3_000_000, dtype=np.uint8).tobytes())},
-         camino=dict(error='detección poco fiable'))
+    # la cámara se quedó sin batería al guardar: M4L al 75 %, y otro al que sólo le faltan las dos últimas filas
+    caso('raw_cortado', {'101O2037.RAW': fraccion(d13('101O2037.RAW'), 0.75), '101_2037.JPG': d13('101_2037.JPG')}, camino=dict(error='RAW cortado'))
+    caso('raw_cortado_al_final', {'101O2029.RAW': cortado(d13('101O2029.RAW'), 21_150_720 - 2 * 6480)}, camino=dict(error='RAW cortado'))
+    # en dos campos el tamaño no dice nada: lo que no se puede leer lo rechaza la detección
+    for nombre, num, bytes_, error in (('archivo_constante', '0001', lambda: bytes(3_000_000), 'sin formato posible'),
+                                       ('ruido_sin_estructura', '0002', lambda: rng.integers(0, 256, 3_000_000, dtype=np.uint8).tobytes(), 'detección poco fiable')):
+        rng = np.random.default_rng(531)
+        caso(nombre, {f'101{x}{num}.RAW': lambda dst: open(dst, 'wb').write(bytes_()) for x in 'OB'}, camino=dict(error=error))
     return casos
 
 
@@ -473,13 +478,14 @@ class Servidor:
 INSTRUMENTOS = r"""
 (() => {
   const P = window.__prueba = { violaciones: [], observaciones: 0, linea: [], enviados: [], recibidos: [], urls: { vivas: {}, historia: [] },
-    previo: {}, latido: 0, carpeta: { retener: false, soltar: null, n: 0 } };
+    previo: {}, latido: 0, carpeta: { retener: false, soltar: null, n: 0, repetir: false } };
   let t = performance.now();
   setInterval(() => { const a = performance.now(); P.latido = Math.max(P.latido, a - t); t = a; }, 20);
 
   window.showDirectoryPicker = async () => {
     if (P.carpeta.retener) await new Promise(r => { P.carpeta.soltar = r; });
-    return (await navigator.storage.getDirectory()).getDirectoryHandle('elegida_' + (++P.carpeta.n), { create: true });
+    if (!P.carpeta.repetir) P.carpeta.n++;
+    return (await navigator.storage.getDirectory()).getDirectoryHandle('elegida_' + P.carpeta.n, { create: true });
   };
 
   const W = window.Worker;
@@ -545,12 +551,15 @@ INVARIANTES = dict(
     botones='los botones de una tarjeta están habilitados sólo cuando la foto está lista',
     transicion='cada tarjeta sigue la tabla: cola → convirtiendo → lista | error, y sólo vuelve a empezar con una época más')
 LEER_CARPETA = """async n => {
-  const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('elegida_' + n);
   const out = {};
-  for await (const [nombre, h] of dir.entries()) {
-    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await (await h.getFile()).arrayBuffer()));
-    out[nombre] = [...d].map(x => x.toString(16).padStart(2, '0')).join('');
-  }
+  const leer = async (dir, pre) => {
+    for await (const [nombre, h] of dir.entries()) {
+      if (h.kind === 'directory') { await leer(h, pre + nombre + '/'); continue; }
+      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', await (await h.getFile()).arrayBuffer()));
+      out[pre + nombre] = [...d].map(x => x.toString(16).padStart(2, '0')).join('');
+    }
+  };
+  await leer(await (await navigator.storage.getDirectory()).getDirectoryHandle('elegida_' + n), '');
   return out;
 }"""
 SD_FOTOS = ('101_1988', '101_1989', '101_2022', '101_2029', '101_2030', '101_2031', '101_2032', '101_2037')
@@ -1042,14 +1051,33 @@ def escenario_exportar(b, informe):
     guardado = pag.evaluate(LEER_CARPETA, 1)
     chequear('exportar/carpeta_instantanea', guardado == b.esperado(**cambios) and p.fotos()['101_2029']['giro'] == '3',
              '"Guardar en carpeta" guarda lo que había al hacer clic, aunque se gire una foto con el selector de carpeta abierto', diferencias(guardado, b.esperado(**cambios)))
+
+    # otra vez a la misma carpeta, con la 2029 ya girada: primero diciendo que no, dos veces, y luego que sí
+    pag.evaluate('Object.assign(window.__prueba.carpeta, { retener: false, repetir: true })')
+    esperar(pag, 'document.querySelector("#resumen").dataset.exportando === ""')
+    preguntas, hechas = [], []
+    pag.on('dialog', lambda x: (preguntas.append(x.message), x.accept() if len(preguntas) > 2 else x.dismiss()))
+    for _ in range(3):
+        pag.evaluate('document.querySelector("#aviso").textContent = ""')
+        pag.click('#guardar', timeout=5000)
+        esperar(pag, 'document.querySelector("#aviso").textContent.includes("guardados")', timeout=120_000)
+        hechas.append(pag.evaluate(LEER_CARPETA, 1))
+    antes, ahora = b.esperado(**cambios), b.esperado(giros=dict(cambios['giros'], **{'101_2029': ['der']}), otros=cambios['otros'])
+    nueva = f'reveal_{time.strftime("%Y-%m-%d")}'
+    aparte = {f'{nueva}/{n}': h for n, h in ahora.items()}
+    otra_mas = {f'{nueva}_2/{n}': h for n, h in ahora.items()}
+    chequear('exportar/no_pisa', len(preguntas) == 3 and 'ya están' in preguntas[0] and hechas == [dict(antes, **aparte), dict(antes, **aparte, **otra_mas),
+                                                                                                    dict(ahora, **aparte, **otra_mas)],
+             'guardar donde ya hay fotos con esos nombres pregunta una vez: si no, van a una carpeta nueva y lo que había queda igual; si sí, se reemplaza',
+             dict(preguntas=preguntas, carpetas=[sorted(x) for x in hechas]))
     informe['navegador']['exportar'] = d
     p.cerrar()
 
 
 def escenario_obrero_que_revienta(b, informe):
-    """Un Worker que muere con una foto (2030) y un RAW ilegible (bytes constantes), con otras en marcha."""
+    """Un Worker que muere con una foto (2030) y un RAW cortado al 75 %, con otras en marcha."""
     malo = os.path.join(b.tmp, '101O0001.RAW')
-    open(malo, 'wb').write(bytes(3_000_000))
+    open(malo, 'wb').write(open(d13('101O2023.RAW'), 'rb').read()[:21_150_720 * 3 // 4])
     p = Pagina(b, 'obrero', reglas=[dict(que='convertir', nombre='101O2030.RAW', accion='reventar')])
     pag = p.pag
     p.opcion('rotar', 'camara')
@@ -1061,8 +1089,8 @@ def escenario_obrero_que_revienta(b, informe):
     fotos = p.fotos()
     errores = pag.evaluate('Object.fromEntries([...document.querySelectorAll(".foto[data-estado=error]")].map(f => [f.querySelector(".nom").textContent, f.querySelector(".m").textContent]))')
     sanas = [x for x in SD_FOTOS if x != '101_2030']
-    chequear('error/raw_ilegible', fotos.get('101_0001', {}).get('estado') == 'error' and 'sin formato posible' in errores.get('101_0001', ''),
-             'un RAW ilegible deja su tarjeta en error con el motivo de la versión de escritorio ("sin formato posible…")', errores)
+    chequear('error/raw_cortado', fotos.get('101_0001', {}).get('estado') == 'error' and 'RAW cortado' in errores.get('101_0001', ''),
+             'un RAW cortado deja su tarjeta en error con el motivo de la versión de escritorio ("RAW cortado…")', errores)
     real, problema = ({}, 'quedan tarjetas sin terminar') if any(f['estado'] in ('cola', 'convirtiendo') for f in fotos.values()) else p.zip()
     d = dict(estados={k: f['estado'] for k, f in fotos.items()}, errores=errores, problema=problema, **diferencias(real, b.esperado(solo=sanas)))
     chequear('error/obrero_muere', fotos.get('101_2030', {}).get('estado') == 'error' and 'reventado' in errores.get('101_2030', '') and problema is None
@@ -1114,8 +1142,42 @@ def escenario_telefono(b, informe):
     p.cerrar()
 
 
+def escenario_sin_red(b, informe):
+    """Se corta la red con la página recién cargada: convierte y exporta igual, y no deja perder lo que falta guardar."""
+    p = Pagina(b, 'sin_red')
+    pag = p.pag
+    p.opcion('rotar', 'camara')
+    pag.wait_for_load_state('networkidle')
+    p.ctx.set_offline(True)
+    tres = ['101_1988', '101_2030', '101_2037']
+    pag.set_input_files('#elegir', [x for base in tres for x in b.archivos_de(base)])
+    p.quieta()
+    errores = pag.evaluate('[...document.querySelectorAll(".foto .err")].map(e => e.textContent)')
+    dialogos = []
+    pag.on('dialog', lambda x: (dialogos.append(x.type), x.dismiss()))
+    pag.close(run_before_unload=True)                     # como cerrar la pestaña; se contesta que no
+    pag.wait_for_timeout(500)
+    al_cerrar, sigue = list(dialogos), len(p.fotos())
+    real, problema = ({}, 'quedan tarjetas en error') if errores else p.zip()
+    chequear('red/sin_red', not errores and problema is None and real == b.esperado(solo=tres),
+             'con la red cortada después de cargar, la página convierte tres fotos y las exporta igual', dict(errores=errores, problema=problema))
+    p.ctx.set_offline(False)
+    pag.reload()
+    chequear('salida/avisa_al_cerrar', al_cerrar == ['beforeunload'] and sigue == 3 and dialogos == al_cerrar and not p.fotos(),
+             'cerrar con fotos sin guardar pregunta antes, y con todo guardado no', dict(al_cerrar=al_cerrar, tarjetas=sigue, todos=dialogos))
+
+    # el código del Worker no llega: el motivo es la conexión
+    pag.route('**/js/obrero/obrero.js', lambda r: r.abort('internetdisconnected'))
+    pag.reload()
+    pag.set_input_files('#elegir', b.archivos_de('101_2037'))
+    p.quieta()
+    dice = pag.evaluate('document.querySelector(".foto .err")?.textContent')
+    chequear('error/obrero_no_carga', 'conexión' in (dice or '') and 'memoria' not in dice, f'si el conversor no se pudo descargar, la tarjeta lo dice ({dice!r})')
+    p.cerrar()
+
+
 ESCENARIOS = dict(resoltar=escenario_ajustes_y_resoltar, visor=escenario_tarjeta_sin_terminar_y_visor, exportar=escenario_exportar,
-                  obrero=escenario_obrero_que_revienta)
+                  obrero=escenario_obrero_que_revienta, sin_red=escenario_sin_red)
 
 
 def parte_navegador(tmp, informe, solo=None):
@@ -1155,7 +1217,7 @@ def parte_navegador(tmp, informe, solo=None):
     propios = {'/' + os.path.relpath(os.path.join(d, f), PUBLICO) for d, _, fs in os.walk(PUBLICO) for f in fs} | {'/'}
     raros = [x for x in b.servidor.pedidos if x[0] != 'GET' or x[1].split('?')[0] not in propios or str(x[2]) not in ('200', '304')]
     nav['pedidos_al_servidor'] = sorted({x[1] for x in b.servidor.pedidos})
-    consola = [c for c in b.consola if 'reventado por la prueba' not in c]
+    consola = [c for c in b.consola if 'reventado por la prueba' not in c and 'ERR_INTERNET_DISCONNECTED' not in c]
     nav['consola'] = b.consola
     chequear('red/solo_lo_suyo', not ajenas and not raros and len(b.servidor.pedidos) > 10,
              f'en {len(b.urls)} peticiones la página no pidió nada fuera de su origen y el servidor sólo vio GET de los archivos publicados', dict(ajenas=ajenas[:3], raros=raros[:3]))

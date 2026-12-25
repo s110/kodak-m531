@@ -4,7 +4,7 @@
 // el formato. El trabajo de fondo está en m531raw.js (port de tools/m531raw.py).
 import { bytesPixeles, cabeceraDng } from '../comun/dng.js';
 import { decodificarJpeg, TRUNCADO } from '../comun/jpeg.js';
-import { CCM_M531, convertir, matrices_dng, Motivo, orientar_jpg } from './m531raw.js';
+import { CCM_M531, convertir, matrices_dng, Motivo, orientar_jpg, TAMANOS_PERFIL } from './m531raw.js';
 import type { InfoConvertida } from './m531raw.js';
 import type { ArchivoNombrado, Disparo, PerfilCamara } from './perfil.js';
 
@@ -73,6 +73,12 @@ const m531: PerfilCamara<InfoConvertida> = {
    */
   convertir(campos, jpg, opciones = {}) {
     // (los tipos de los parámetros vienen de PerfilCamara)
+    // Igual que exigir_entero en tools/importar_sd.py: de un RAW a medio escribir se adivinaría el formato, y sale un
+    // DNG recortado, con el rojo y el azul cambiados, que parece bueno.
+    const bytes = campos[0]?.length ?? 0;
+    if (campos.length === 1 && !TAMANOS_PERFIL.includes(bytes)) {
+      throw new Motivo(`RAW cortado: ${bytes} bytes (la M531 los escribe de ${[...TAMANOS_PERFIL].sort((a, b) => a - b).join(', ')})`);
+    }
     if (jpg && !jpg.length) jpg = null;
     const { img, info, neutro } = convertir(campos, jpg, { balance: opciones.balance || 'auto', rotar: opciones.rotar || 'no',
       nombres: opciones.nombres || null });
